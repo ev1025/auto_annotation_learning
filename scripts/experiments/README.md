@@ -28,7 +28,7 @@
 | `ablation_2class.py` · `ablation_2class_synth.py` | 2클래스 통합 학습 비교 | `results/ablation/gearbox_atest/`, `results/ablation_synth/gearbox_atest/` |
 | `ablation_cuts.py` · `ablation_light.py` | 누끼 개수, 조명·데이터 개수 원인 분리 | 같은 폴더의 summary.txt |
 | `synth_aug.py` | 위 ablation 전용 합성 헬퍼(운영은 `sam2_autolabel._synth_augment`) | - |
-| `benchmark.py` · `benchmark_followup.py` · `experiment_autolearn.py` · `data_import/` | 공개 데이터셋(`data/robo`) 기반 벤치마크·오토러닝 실증 | git 이력 `ff58895^:results/dashboard/`(서버 B `results/dashboard/` 와 같은 파일) |
+| `benchmark.py` · `benchmark_followup.py` · `experiment_autolearn.py` · `data_import/` | 공개 데이터셋(`data/robo`) 기반 벤치마크·오토러닝 실증 | git 이력 `d823d1a^:results/dashboard/`(서버 B `results/dashboard/` 와 같은 파일) |
 
 ## 알아둘 것
 

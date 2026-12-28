@@ -27,7 +27,7 @@ import dashboard_core as core
 import autolabel
 import sam2_autolabel as sa
 
-# 복원본(2026-08-26). 337a81a "죽은 코드 정리" 로 지워졌던 실험·시도방법·용어 API 를
+# 복원본(2026-08-26). 14c5ed8 "죽은 코드 정리" 로 지워졌던 실험·시도방법·용어 API 를
 # 그대로 되살린 사본이다. 현재 운영 백엔드(dashboard_api.py)는 건드리지 않는다.
 PORT = int(os.environ.get("DASH_PORT", "7862"))
 # 바인딩 호스트. 기본은 로컬 전용(안전). 서버에서 같이 쓰는 사람이 브라우저로 보게 하려면

@@ -19,7 +19,7 @@
 
 - 폴더: 7월은 `/home/user/xr_autolearning`, 08-07 밤에 `/workspace/data2/user/xr_autolearning` 으로 옮긴 것으로 보인다(7월 로그 · 결과 JSON 의 경로, 텍스트 파일 수정 시각)
 - GPU: 묶음마다 비는 장(GPU 0 ~ 3)을 썼다. 묶음별 GPU 는 각 절에 적었다
-- 8월 실험 코드는 서버 레포의 마지막 커밋 02242c4(08-18)에 커밋 안 된 파일이 얹힌 상태였다. 그중 실험 스크립트는 `scripts/experiments/server_bench/` 로 옮겼다
+- 8월 실험 코드는 서버 레포의 마지막 커밋 6fe2a55(08-18)에 커밋 안 된 파일이 얹힌 상태였다. 그중 실험 스크립트는 `scripts/experiments/server_bench/` 로 옮겼다
 - 08-07 이전 run 의 args.yaml 같은 텍스트 파일은 수정 시각이 08-07 22:37 로 덮여 있다. 아래 시각은 로그 · 그림 · 가중치 · results.csv 시각 기준이다
 - 7월 근거 로그(`e2e_v2.log` 등) · 07-22 릴리스 기록의 사본은 로컬 `results/_server_root/` 에 있다(서버 레포 루트 · `models/releases` 의 원본은 2026-10-15 정리 때 지움). 아래 근거의 '루트 ….log' 는 이 사본이다
 
@@ -39,8 +39,8 @@
 ### 서버에서 돌지 않은 학습
 
 - 07-30 ~ 31 gearbox 도메인갭 실험(스윕 12구성 · copy-paste · 재탭 · 멀티시드)은 PC 에서 돈 것으로 보인다(추정)
-  - 근거: 채점 기록(git `7ed714a:results/gearbox/mAP_results.json`)의 가중치 경로가 전부 PC 경로이고, 배치를 메모리에 맞춰 4 ~ 8 로 낮췄다. 서버에는 재탭 라벨 493장(`results/gearbox/260731_102307/train`)만 있다
-  - 결과 표: git `4b6fcd1^:results/gearbox/mAP_summary.md`. baseline 0.507 / 0.396 → cp_mix_aug_retap 0.997 / 0.688, 3시드 0.993 ± 0.004 / 0.705 ± 0.081(GT40 mAP50 / 50-95)
+  - 근거: 채점 기록(git `36e8461:results/gearbox/mAP_results.json`)의 가중치 경로가 전부 PC 경로이고, 배치를 메모리에 맞춰 4 ~ 8 로 낮췄다. 서버에는 재탭 라벨 493장(`results/gearbox/260731_102307/train`)만 있다
+  - 결과 표: git `5a40a57^:results/gearbox/mAP_summary.md`. baseline 0.507 / 0.396 → cp_mix_aug_retap 0.997 / 0.688, 3시드 0.993 ± 0.004 / 0.705 ± 0.081(GT40 mAP50 / 50-95)
 - PC 대시보드 판(260811_182853 · 260819_* · 260820_0955* · 260901_13* · 260902_091216)은 가중치 경로가 PC 이고 1 ~ 3종 · 스모크 판이다. 그중 260811_182853 은 08-11 부터 한동안 서비스 지정 모델이었다(3절)
 
 ## 2. 판별 기록 (시간 순)
@@ -60,7 +60,7 @@
 | 2클래스 · 15% + TTA 필터 | 149 / 647 / 199 | 0.8199 → 0.8206 | 0.6427 → 0.6633 | 0.938 / 0.741 |
 
 - 판정: 4조건 모두 라운드 1 이 높았다(+1.0 ~ +3.6%p). TTA 필터는 오라벨을 327 → 183개(-44%)로 줄였지만 mAP 이득이 없어 기본으로 꺼 두었다
-- 근거: 서버 `results/dashboard/exp_results/report_*.json` 5개(git `ff58895^` 의 같은 경로와 같은 파일), 루트 `done_*.marker` 시각(07-14 08:21 ~ 08:32, 파일은 2026-10-15 삭제). run 폴더(`exp_autolearn/`)는 없다
+- 근거: 서버 `results/dashboard/exp_results/report_*.json` 5개(git `d823d1a^` 의 같은 경로와 같은 파일), 루트 `done_*.marker` 시각(07-14 08:21 ~ 08:32, 파일은 2026-10-15 삭제). run 폴더(`exp_autolearn/`)는 없다
 
 ### 2.2 07-16 E2E 흐름 검증 (2판)
 
@@ -95,8 +95,8 @@
 | 26s_seed1 | 시드 1 | 0.8950 / 0.7469 |
 | 26s_seed2 | 시드 2 | 0.8929 / 0.7587 |
 
-- 판정: 1280 은 이득 없이 느렸고, v8s 1위는 시드 운이었다(3시드 평균 v8s 0.897 · 26s 0.894). 07-22 에 YOLO26s @ 640 으로 정했다(커밋 ffb0991, `config.PRETRAINED` yolov8n → yolo26s)
-- 근거: 서버 `results/dashboard/benchmark/{benchmark.json, benchmark.md, exp_epochs.json}`(git `ff58895^` 과 같은 파일), 루트 `bench_gpu*.log` · `exp_gpu*.log`. 가중치(`bench_results/`)는 지워졌다
+- 판정: 1280 은 이득 없이 느렸고, v8s 1위는 시드 운이었다(3시드 평균 v8s 0.897 · 26s 0.894). 07-22 에 YOLO26s @ 640 으로 정했다(커밋 dca4af5, `config.PRETRAINED` yolov8n → yolo26s)
+- 근거: 서버 `results/dashboard/benchmark/{benchmark.json, benchmark.md, exp_epochs.json}`(git `d823d1a^` 과 같은 파일), 루트 `bench_gpu*.log` · `exp_gpu*.log`. 가중치(`bench_results/`)는 지워졌다
 
 ### 2.4 07-22 제로샷 자동 라벨 평가 (학습 없음)
 
@@ -115,7 +115,7 @@
 
 - SAM + DINOv2 갤러리는 τ 0.85 에서 정밀도 0.927(재현율 0.162)로 무검수 기준(0.87)을 처음 넘겼다
 - 등록 dry-run(gearbox): `regreal` 49장 중 48장 채택(박스 108), 1탭 참조 `reg_gb` 33장 중 20장 채택(박스 25)
-- 근거: 서버 `results/dashboard/exp_results/zeroshot/*.json` 8개(git `ff58895^` 과 같은 파일), 루트 `zs_eval.log` · `zs_gsam.log` · `samclip.log` · `gallery.log` · `regreal.log` · `reg_gb.log`, `archive/backend/dashboard_content.yaml` 방법 2 ~ 5
+- 근거: 서버 `results/dashboard/exp_results/zeroshot/*.json` 8개(git `d823d1a^` 과 같은 파일), 루트 `zs_eval.log` · `zs_gsam.log` · `samclip.log` · `gallery.log` · `regreal.log` · `reg_gb.log`, `archive/backend/dashboard_content.yaml` 방법 2 ~ 5
 
 ### 2.5 07-22 gearbox 등록 → 5클래스 증분 학습 (2판)
 
@@ -317,7 +317,7 @@
 | 260821_093658_hangar | 08-21 14:52 ~ 20:37 | 배경 984(+ 격납고 543 · 조종실 24) | 9,014 | 42 / 33 / 40 / 37 | 미측정 |
 | 260821_101947_synth2160 | 08-21 20:39 ~ 08-22 02:52 | 배경 417 + 합성 2,121(부품당 약 59) | 10,178 | 41 / 42 / 49 / 42 | 미측정 |
 
-- test4(기체 장착)는 다섯 묶음 모두 맞춘 사진이 없었다(2.15 의 11m 이 첫 검출, 커밋 495443a)
+- test4(기체 장착)는 다섯 묶음 모두 맞춘 사진이 없었다(2.15 의 11m 이 첫 검출, 커밋 7eb69b8)
 - 배경 417 은 오검을 없앴다(학습 안 한 배경 89장 0건 유지, 현장 오검 16장 3 → 0건). 대신 11s 의 GT70 mAP50 이 0.7886 → 0.6495 로 내려갔다
 - 판정: 배경 417 묶음의 yolo11s 를 PC 에 260821_010000 으로 올렸다(서비스 적용 시각은 추정, 3절)
 - 근거: 서버 `results/bench/2608*/{meta.json, bench.json}`, `results/gt_eval/{260820_1650*, 260821_0806*}/summary.json`, 맞춘 장수는 `scripts/gt_preds.js`
@@ -338,7 +338,7 @@
 | yolov8s | 44 | |
 | yolo11s | 43 | |
 
-- 판정: yolo11m 을 서비스 모델 260823_120000 으로 올려 08-24 09:16 에 운영 PC · 토르(9412) · XR 연동 서버(8001)에 적용했다(커밋 495443a). 같은 11m 에서 판넬 가림 vs 합성 2,121 은 +6장, 95% CI [+2, +11] 로 유의했다(커밋 f4a9051)
+- 판정: yolo11m 을 서비스 모델 260823_120000 으로 올려 08-24 09:16 에 운영 PC · 토르(9412) · XR 연동 서버(8001)에 적용했다(커밋 7eb69b8). 같은 11m 에서 판넬 가림 vs 합성 2,121 은 +6장, 95% CI [+2, +11] 로 유의했다(커밋 1a8400f)
 - erasing 은 ultralytics 에서 분류 학습에만 쓰는 값이다(로컬 8.4.104 의 `classify_augmentations` 에서만 읽음, 서버 8.4.93 도 같다고 추정). 그래서 이 묶음부터의 실제 차이는 mixup 0.2 와 판넬 가림 합성이다
 - `bench.json` 은 마지막 차례(26m · v8m)만 남아 있다(덮어씀)
 - 근거: 서버 `results/bench/260821_panel400/*/args.yaml`, `scripts/gt_preds.js`
@@ -361,7 +361,7 @@
 
 - 11m 의 구간별 AP50: test1 0.901 · test2 1.000 · test3 0.981 · test4 0.406 · a_test 0.959
 - 사람 GT gearbox 40장(imgsz 960, `gt40_new.py`): conf 0.25 에서 29/40, conf 0.70 에서 20/40(`docs/서버학습기록_xr_dash_260901.md`)
-- 판정: yolo11m 을 서비스 모델 260825_022437 로 올렸다. panel400 11m 대비 +1장은 95% CI [-2, +5] 로 차이가 없다(커밋 f4a9051). 09-01 확인 때 8001 · 9412 의 model.pt 가 이 best.pt 였고(커밋 86b2f11), 09-08 에 260907_181414 로 바뀌었다
+- 판정: yolo11m 을 서비스 모델 260825_022437 로 올렸다. panel400 11m 대비 +1장은 95% CI [-2, +5] 로 차이가 없다(커밋 1a8400f). 09-01 확인 때 8001 · 9412 의 model.pt 가 이 best.pt 였고(커밋 b49d7fa), 09-08 에 260907_181414 로 바뀌었다
 - 근거: 서버 `results/bench/260824_retrain3x/*/{args.yaml, results.csv}`(data = benchset_3x, labels.jpg md5 ab2deb3b…), `results/gt70/260829_base/summary.txt`
 
 ### 2.17 08-26 ~ 27 가림 0.8 occl8 (2판)
@@ -426,8 +426,8 @@ Plan A · B · C(전부 yolo11m, `queue_260829.sh` 08-29 09:29 ~ 19:31, `queue_e
 |---|---|---|---|---|---|
 | 08-11 ~ 08-21(추정) | 260811_182853 | 없음(PC 대시보드 학습) | a_test 1종 266장 | a_test GT30 mAP50 0.061 | README 5.2, 로컬 meta 의 가중치 경로가 PC |
 | 08-21(추정) ~ 08-24 | 260821_010000 | `results/bench/260820_191442_bg/yolo11s`(md5 3b6359af…) | 36종 8,447장(실촬 7,640 + 합성 390 + 배경 417) | GT70 mAP50 0.6495, 맞춘 34/70 | 로컬 meta, 11s 전환 스크립트 `server_bench/surion_11s.py` 의 백업 파일 시각 08-21 16:06(백업 폴더는 2026-10-15 삭제) |
-| 08-24 09:16 ~ (08-25 ~ 09-01 사이) | 260823_120000 | `results/bench/260821_panel400/yolo11m`(md5 364fa138…) | 36종 22,751장 | 55/70 | 커밋 495443a |
-| (08-25 ~ 09-01 사이) ~ 09-08 | 260825_022437 | `results/bench/260824_retrain3x/yolo11m`(md5 5b6d3f7d…) | 36종 36,470장(benchset_3x) | 56/70(conf 0.7 이면 45/70), GT70 mAP50 0.8887 | 커밋 86b2f11(09-01, 8001 · 9412 의 model.pt = 이 best.pt) |
+| 08-24 09:16 ~ (08-25 ~ 09-01 사이) | 260823_120000 | `results/bench/260821_panel400/yolo11m`(md5 364fa138…) | 36종 22,751장 | 55/70 | 커밋 7eb69b8 |
+| (08-25 ~ 09-01 사이) ~ 09-08 | 260825_022437 | `results/bench/260824_retrain3x/yolo11m`(md5 5b6d3f7d…) | 36종 36,470장(benchset_3x) | 56/70(conf 0.7 이면 45/70), GT70 mAP50 0.8887 | 커밋 b49d7fa(09-01, 8001 · 9412 의 model.pt = 이 best.pt) |
 | 09-08 08:15 ~ 지금 | 260907_181414 | `xr_dash_260901`(폴더 지움) | 47종 49,802장 | `docs/서버학습기록_xr_dash_260901.md` | `results/_served.json` |
 
 - md5 는 PC `results/<run>/model/best.pt` 와 서버 run 의 `weights/best.pt` 를 2026-10-14 에 대조한 값이다
@@ -440,8 +440,8 @@ Plan A · B · C(전부 yolo11m, `queue_260829.sh` 08-29 09:29 ~ 19:31, `queue_e
 |---|---|---|
 | 서버 run | 서버 레포 `results/`(git 밖, 14GB) | 2.6 ~ 2.19(2.10 제외)의 run 179개(가중치 포함)와 묶음별 요약 · GT 채점. 묶음마다 근거 줄의 경로 |
 | 로컬 사본 | 로컬 레포 `results/`(git 밖) | 서버 run 의 작은 기록(args.yaml · results.csv · 요약 · GT 채점, 서버와 같은 경로), 7월 루트 로그 · 릴리스 기록(`results/_server_root/`), 서비스로 간 3판 가중치(`results/260821_010000` · `260823_120000` · `260825_022437`), retrain3x 6모델 가중치(`results/bench/260824_retrain3x`) |
-| git 이력 | `ff58895^:results/dashboard/` | 2.1 · 2.3 · 2.4 결과 JSON(서버 사본과 같은 파일) |
-| git 이력 | `892a1de^:README.md` 4 ~ 5장 | 07 ~ 08월 초 실험 표 원문 |
-| git 이력 | `4b6fcd1^:results/gearbox/mAP_summary.md` | 07-30 ~ 31 gearbox 도메인갭(PC 추정) GT40 표 |
+| git 이력 | `d823d1a^:results/dashboard/` | 2.1 · 2.3 · 2.4 결과 JSON(서버 사본과 같은 파일) |
+| git 이력 | `a076438^:README.md` 4 ~ 5장 | 07 ~ 08월 초 실험 표 원문 |
+| git 이력 | `5a40a57^:results/gearbox/mAP_summary.md` | 07-30 ~ 31 gearbox 도메인갭(PC 추정) GT40 표 |
 | 스크립트 | `scripts/experiments/server_bench/` | 2.14 ~ 2.19 데이터셋 · 학습 · 채점 스크립트(서버 절대경로 그대로) |
 | 지워진 것 | - | 7월 run 폴더(`exp_autolearn/` · `runs/train` · `bench_results/`), 2.6 데이터(`results/parts/auto_baseline`), 2.10 학습 폴더, benchset 폴더 전부(benchset_occl8 외 2026-09-01, benchset_occl8 2026-10-15), 7월 데이터 폴더(`datasets` · `mechanical-parts-yolo` · `uploads_gb` · `_regtest`) · `zeroshot_labeler` · 07-22 릴리스 가중치 · 옛 사전학습 가중치(2026-10-15) |
