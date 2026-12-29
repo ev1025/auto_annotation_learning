@@ -6,9 +6,8 @@ import './app.css'
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
-    {/* 단독 화면이므로 항상 활성(카메라 자동 시작) */}
     <main className="solo"><div className="card"><div className="tab-pane">
-      <RecogPage active={true} />
+      <RecogPage />
     </div></div></main>
   </React.StrictMode>,
 )

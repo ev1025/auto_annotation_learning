@@ -1,12 +1,12 @@
-// 부품 인식(라이브) 화면. public/recog.html 을 React 로 편입한 것.
+// 부품 인식(라이브) 화면. 주소는 /recog.html(진입점 recogMain.jsx). 단독 html 을 React 로 편입한 것.
 //
 // 단독 html 을 유지했던 이유는 "빌드 없이 파일 하나로 뜬다"였고, 대신 스타일·상태 코드가
 // 대시보드와 갈라졌다. 편입으로 그 중복을 없애고, 옛 파일은 동결 사본으로 남겨 둔다
-// (심사 자리에서 번들이 깨져도 /recog.html 로 띄울 수 있게).
+// (심사 자리에서 번들이 깨져도 /legacy/recog.html 로 띄울 수 있게).
 //
 // 카메라(getUserMedia)는 보안 컨텍스트에서만 열린다. HTTP(:7862)로 들어오면 안내만 띄우고,
 // HTTPS(:8443 프록시)로 들어오면 자동으로 시작한다.
-// 추론은 대시보드의 /api/detect 프록시를 지난다. 브라우저가 :9412 를 직접 부르면 CORS 에 막힌다.
+// 추론은 대시보드의 /api/detect 프록시를 지나 연동 서버(:8001)로 간다. 브라우저가 :8001 을 직접 부르면 CORS 에 막힌다.
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 const CAMERA_ID = 'PHONE_TEST'
@@ -14,13 +14,14 @@ const INTERVAL = 333          // 3fps (요청 규격)
 const TARGET = 'xr'           // 추론 대상 서버(연동 고정)
 const MAX_DRAW = 12           // 덜 학습된 모델은 한 장에 수백 개를 뱉는다. 전부 그리면 사진이 안 보인다
 
-export default function RecogPage({ active }) {
+export default function RecogPage() {
   const stageRef = useRef(null)
   const vidRef = useRef(null)
   const ovRef = useRef(null)
   const workRef = useRef(null)          // 프레임을 JPEG 로 굽는 작업용 캔버스
   const streamRef = useRef(null)
   const timerRef = useRef(null)
+  const genRef = useRef(0)              // 시작·멈춤마다 +1. 기다리는 사이 바뀌었으면 그 시작은 버린다
   const busyRef = useRef(false)
   const sentRef = useRef(0)
   const t0Ref = useRef(0)
@@ -33,7 +34,6 @@ export default function RecogPage({ active }) {
 
   // ---- 현재 서비스 모델 ----
   useEffect(() => {
-    if (!active) return
     fetch('/api/detect/health?target=' + TARGET).then(r => r.json()).then(d => {
       if (d && d.ok) {
         const n = Object.values(d.classes || {}).length
@@ -42,7 +42,7 @@ export default function RecogPage({ active }) {
         setModel('추론서버 응답 없음 ' + ((d && d.error) || ''))
       }
     }).catch(() => setModel('추론서버 확인 실패'))
-  }, [active])
+  }, [])
 
   // 그려진 사진 영역에 캔버스를 정확히 겹친다.
   // object-fit:contain 이라 요소 박스(=스테이지) 안에서 사진은 여백을 두고 그려진다.
@@ -112,6 +112,7 @@ export default function RecogPage({ active }) {
   }, [drawBoxes])
 
   const stopLive = useCallback(() => {
+    genRef.current += 1
     if (timerRef.current) { clearInterval(timerRef.current); timerRef.current = null }
     if (streamRef.current) { streamRef.current.getTracks().forEach(t => t.stop()); streamRef.current = null }
     setLive(false); setFps('')
@@ -120,17 +121,23 @@ export default function RecogPage({ active }) {
 
   const startLive = useCallback(async () => {
     if (streamRef.current) return
+    const gen = ++genRef.current
+    const vid = vidRef.current
     try {
-      streamRef.current = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 } }, audio: false,
       })
+      if (gen !== genRef.current) { stream.getTracks().forEach(t => t.stop()); return }
+      streamRef.current = stream
+      vid.srcObject = stream
+      await vid.play()
     } catch (e) {
+      if (gen !== genRef.current) return
+      stopLive()
       setNote('카메라를 열지 못했습니다: ' + e.name)
       return
     }
-    const vid = vidRef.current
-    vid.srcObject = streamRef.current
-    await vid.play()
+    if (gen !== genRef.current) return      // 스트림은 stopLive 가 이미 멈췄다
     setLive(true)
     sentRef.current = 0; t0Ref.current = performance.now()
     timerRef.current = setInterval(async () => {
@@ -148,18 +155,17 @@ export default function RecogPage({ active }) {
              + (sentRef.current / Math.max(1, (performance.now() - t0Ref.current) / 1000)).toFixed(1) + ' fps')
       busyRef.current = false
     }, INTERVAL)
-  }, [send])
+  }, [send, stopLive])
 
-  // 탭에 들어오면 시작, 나가면 멈춘다. 카메라를 켜 둔 채 다른 탭으로 가면 폰이 계속 뜨겁다.
+  // 화면이 열리면 바로 시작한다.
   useEffect(() => {
-    if (!active) { stopLive(); return }
     if (!window.isSecureContext || !navigator.mediaDevices) {
       setNote('HTTP 접속이라 카메라를 브라우저가 막습니다. HTTPS(8443 포트)로 열어 주세요.')
       return
     }
     startLive()
     return stopLive
-  }, [active, startLive, stopLive])
+  }, [startLive, stopLive])
 
   useEffect(() => {
     const onHide = () => stopLive()
