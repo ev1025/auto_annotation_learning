@@ -7,7 +7,7 @@ from ultralytics import YOLO  # noqa: E402
 
 CONF, IMGSZ = 0.70, 960
 W = Path("/app/results")
-SETS = {"지금(변환없음)": W / "gt_frames", "톤매핑 npl=200": W / "gt_frames_tm"}
+SETS = {"지금(변환없음)": W / "gt_build/frames", "톤매핑 npl=200": W / "gt_frames_tm"}
 model = YOLO("/app/models/model.pt")
 names = model.names
 

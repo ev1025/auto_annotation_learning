@@ -155,7 +155,9 @@ def share(dst: Path, long_side: int = 1024, q: int = 80):
             img = cv2.resize(img, (round(img.shape[1]*r), round(img.shape[0]*r)))
         ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, q])
         im["src"] = "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode()
-    html = HTML_PATH.read_text(encoding="utf-8").replace(
+    # 한 파일에는 예측 비교 화면만 담는다. 채점 기록 절(첫 h2)은 gt_viewer.html 에만 둔다
+    html = re.sub(r'<h2 class="sec">gearbox GT.*?(?=<h2 class="sec">)', "",
+                  HTML_PATH.read_text(encoding="utf-8"), count=1, flags=re.S).replace(
         '<script src="scripts/gt_preds.js"></script>',
         "<script>window.D = " + json.dumps(data, ensure_ascii=False) + ";</script>")
     dst.write_text(html, encoding="utf-8")

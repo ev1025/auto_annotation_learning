@@ -4,7 +4,7 @@
 set -u
 R=${XR_BASE:?저장소 루트를 XR_BASE 로 준다}
 SRC=$R/data/bell412/_gt_videos
-NAIVE=$R/results/gt_frames
+NAIVE=$R/results/gt_build/frames
 OUT=$R/results/gt_frames_tm
 TMP=$(mktemp -d) || exit 1                  # 아래 rm -rf 대상이라 못 만들면 멈춘다
 mkdir -p "$OUT"

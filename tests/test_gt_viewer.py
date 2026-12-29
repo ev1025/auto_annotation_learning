@@ -29,9 +29,11 @@ class Share(unittest.TestCase):
                 gv.share(tmp / "out.html")
             out = (tmp / "out.html").read_text(encoding="utf-8")
             self.assertEqual(before, page.read_bytes())
-        # 데이터를 읽는 <script> 한 줄만 내장 데이터로 바뀌고 나머지는 정본 그대로다
-        head, tail = (ROOT / "gt_viewer.html").read_text(encoding="utf-8").split(
-            '<script src="scripts/gt_preds.js"></script>')
+        # 채점 기록 절(첫 h2)이 빠지고 데이터를 읽는 <script> 한 줄이 내장 데이터로 바뀐다. 나머지는 정본 그대로다
+        h2 = '<h2 class="sec">'
+        top, record, *rest = (ROOT / "gt_viewer.html").read_text(encoding="utf-8").split(h2)
+        self.assertIn("채점 기록", record)
+        head, tail = h2.join([top, *rest]).split('<script src="scripts/gt_preds.js"></script>')
         self.assertTrue(out.startswith(head) and out.endswith(tail), "share 결과가 gt_viewer.html 과 다르다")
         data = json.loads(out[len(head):-len(tail)].removeprefix("<script>window.D = ").removesuffix(";</script>"))
         self.assertTrue(data["images"][0]["src"].startswith("data:image/jpeg;base64,"))
