@@ -62,6 +62,32 @@ class RunId(Base):
             self.assertEqual(mid, sa.served_model()["model_id"])
 
 
+class Served(Base):
+    def test_apply_and_rollback_swap_the_served_files(self):
+        for r in (OLD, RUN):
+            (_env.make_run(r) / "model" / "best.pt").write_bytes(r.encode())
+        (sa.RESULTS / RUN / "model" / "model.onnx").write_bytes(b"onnx")
+        cfg = _env.config
+        cfg.YOLO_SERVER_DIR.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, cfg.YOLO_SERVER_DIR)
+        pts, onnxs = [cfg.NEW_MODEL_PT, cfg.YOLO_SERVER_DIR / "model.pt"], [cfg.NEW_MODEL_ONNX, cfg.YOLO_SERVER_DIR / "model.onnx"]
+        with mock.patch("urllib.request.urlopen") as call:
+            sa.apply_model(RUN)
+            self.assertEqual([RUN.encode()] * 2 + [b"onnx"] * 2, [p.read_bytes() for p in pts + onnxs])
+            sa.rollback_to(OLD)
+        self.assertEqual([OLD.encode()] * 2, [p.read_bytes() for p in pts])
+        self.assertEqual([False] * 2, [p.exists() for p in onnxs])       # 앞 모델의 onnx 가 남으면 pt 와 어긋난다
+        self.assertEqual([cfg.YOLO_SERVER_URL + "/reload"] * 2, [c.args[0].full_url for c in call.call_args_list])
+
+    def test_prune_spares_served_and_pinned_runs(self):
+        served, pinned, plain, newest = runs = [f"26010{i}_000000" for i in range(1, 5)]
+        for r in runs:
+            _env.make_run(r, served=r == served)
+        self.assertTrue(sa.model_pin(pinned, keep=True)["ok"])
+        sa._prune_runs(keep=1)
+        self.assertEqual([served, pinned, newest], sorted(d.name for d in sa._run_dirs()))
+
+
 class JobStatus(Base):
     def test_only_job_ids_reach_a_file(self):
         _env.make_run(RUN)

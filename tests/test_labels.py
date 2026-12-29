@@ -1,12 +1,15 @@
 # -*- coding: utf-8 -*-
 """라벨 저장소 · 참조샷(shots.json) · 라벨 생성 · 영상 삭제."""
 import json
+import sys
 import threading
+import types
 import unittest
 from unittest import mock
 
 import _env
 import sam2_autolabel as sa
+import torch
 from db import migrate_from_files as m
 from db import reads
 
@@ -120,6 +123,30 @@ class Label(unittest.TestCase):
         with self.assertLogs(sa.logger, "ERROR"):
             j = self.run_job(sa.start_parts_label, key("gear"), [[0, [[0.5, 0.5, 1]]]])
         self.assertEqual(("done", "v1", 2, 3, None), tuple(j[k] for k in ("stage", "video", "labels", "frames", "error")))
+
+    def test_relabel_clears_only_that_video(self):
+        self.run_job(sa.start_parts_label, key("gear"), [[0, [[0.5, 0.5, 1]]]])
+        for d in ("labels", "boxs"):                     # 대역은 파일을 쓰지 않으므로 남은 것은 모두 옛것이다
+            left = sorted(p.stem for p in (_env.config.AUTOLABELS / "gear" / d).iterdir())
+            self.assertEqual(["v2_00000", "v2_00001", "v2_00002"], left)
+
+    def test_propagated_mask_becomes_a_yolo_label(self):
+        def mask(x0, y0, x1, y1):                        # 프레임은 가로 64 · 세로 48 이다
+            m = torch.full((1, 1, 48, 64), -1.0)
+            m[..., y0:y1, x0:x1] = 1.0
+            return m
+
+        sam = mock.Mock()
+        sam.propagate_in_video.return_value = [(0, [1], mask(8, 12, 40, 36)), (1, [1], mask(0, 0, 5, 5))]
+        out = _env.config.AUTOLABELS / "gear" / "out"
+        out.mkdir()
+        build = types.SimpleNamespace(build_sam2_video_predictor=lambda *a, **k: sam)
+        with mock.patch.dict(sys.modules, {"sam2": types.SimpleNamespace(build_sam=build), "sam2.build_sam": build}):
+            r = sa._propagate_into(key("gear"), [[0, [[0.25, 0.5, 1]]]], out, out)
+        self.assertEqual((1, 3), r)                      # 10px 이하 마스크와 마스크가 없는 프레임은 라벨이 없다
+        self.assertEqual({"v1_00000": "0 0.367188 0.489583 0.484375 0.479167\n"},
+                         {p.stem: p.read_text(encoding="utf-8") for p in out.glob("*.txt")})
+        self.assertEqual([[16.0, 24.0]], sam.add_new_points_or_box.call_args.kwargs["points"].tolist())
 
     def test_batch_skips_missing_video(self):
         shots = [[0, [[0.5, 0.5, 1]]]]
