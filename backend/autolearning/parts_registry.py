@@ -441,12 +441,13 @@ def upload_video(pid: int, filename: str, data: bytes) -> dict:
     vdir = PARTS_ROOT / part_name / "videos"
     vdir.mkdir(parents=True, exist_ok=True)
     # 원본 파일명을 쓰면 한글이 전부 '_' 로 뭉개져 서로 충돌한다(기어박스 촬영본.mp4 -> ________.mp4).
-    # <부품명><번호> 로 저장하고, 번호는 비어 있는 가장 작은 값을 쓴다.
+    # <부품명><번호> 로 저장하고, 번호는 비어 있는 가장 작은 값을 쓴다. 화면과 DB 조회가 영상 이름만으로 묶으므로
+    # 다른 부품의 영상 이름도 피한다(이름을 바꾼 부품의 영상은 옛 이름 그대로이고, ax 의 11번째와 ax1 의 첫째도 같다).
     # 고른 번호는 <부품명><번호>.part 로 잡아 두고 거기에 쓴다. 영상 확장자가 아니라서 다 쓰기 전에는
     # 영상 목록에 안 뜨고, 확장자가 다른 영상도 같은 번호를 못 쓴다. 쓰는 동안은 잠그지 않는다.
     with _VIDEO_LOCK:
         n = 1
-        while any(vdir.glob(f"{part_name}{n}.*")):
+        while any(PARTS_ROOT.glob(f"*/videos/{part_name}{n}.*")):
             n += 1
         tmp = vdir / f"{part_name}{n}.part"
         tmp.touch()

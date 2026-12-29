@@ -241,6 +241,12 @@ class UploadVideo(Base):
         self.assertEqual({b"a.mp4", b"b.mov"}, {(_env.TMP / r["path"]).read_bytes() for r in got})
         self.assertEqual(2, len(list((ROOT / "gear" / "videos").iterdir())))
 
+    def test_name_used_in_another_part_is_skipped(self, _worker):    # 화면과 DB 조회는 영상 이름만으로 묶는다
+        _env.make_part("cog", stems=("gear1",))          # gear 를 cog 로 바꾼 뒤 gear 를 다시 등록했다
+        _env.make_part("ax", stems=("ax11",))            # ax 의 11번째와 ax1 의 첫 영상
+        for part, video in (("gear", "gear2"), ("ax1", "ax12")):
+            self.assertEqual(video, reg.upload_video(self.part(part)["id"], "a.mp4", b"x")["video"])
+
     def test_failed_write_leaves_nothing(self, _worker):
         pid = self.part("gear")["id"]
         with mock.patch.object(Path, "write_bytes", side_effect=OSError("disk full")):
