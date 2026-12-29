@@ -1,17 +1,19 @@
 # -*- coding: utf-8 -*-
-"""sam2_autolabel.py - SAM2 기반 단계형 오토라벨 백엔드.
+"""sam2_autolabel.py - SAM2 오토라벨 · 멀티클래스 학습 · 모델 적용 백엔드.
 
-흐름: 사람이 train 영상에 점 탭 → (1) 마스크 확인 → (2) 영상 전파로 라벨 생성 (영상마다 반복)
-      → (3) train 영상 라벨을 합쳐 YOLO 학습 → test 영상(미학습)으로 평가.
-      자동라벨(automask) 대신 SAM2 전파라 부품 전체를 일관되게 잡음.
+흐름: 사람이 부품 영상에 점 탭 → (1) 마스크 확인 → (2) 영상 전파로 라벨 생성 (부품마다 반복)
+      → 고른 부품의 라벨을 합쳐 YOLO 학습(대시보드와 다른 프로세스, train_proc.py)
+      → 기존 모델과 비교 → 서비스 적용 또는 과거 버전으로 롤백.
 
-산출물: results/<부품>/<실행시각>/ 한 폴더에 직접(실행마다 폴더 따로, 덮어쓰지 않음, 안에 또 시각 없음)
-  tap/ 탭확인(점+마스크+박스) · train/ 학습라벨(images·labels) · train_box/ 박스표기 · meta.json
-  model/  : runs/model/weights/best.pt · eval/<test영상>/ 예측이미지 · meta.json(검출률·신뢰도)
-  map_eval/ : (별도 mAP 하네스 실행 시) GT 대비 실측 mAP·오버레이
-  ※ test 정답 라벨이 없어 mAP 아님 = 검출률(프레임당 검출 여부)+신뢰도+육안 확인.
+산출물
+  results/autolabels/<부품>/  images/<영상>/<프레임>.jpg · labels/ · boxs/(점·박스 확인 이미지) · shots.json(탭 포인트)
+  results/<시각>/             학습 1회 = 모델 버전 1개. train/(학습 입력) · model/(best.pt·model.onnx)
+                              · pred/<부품>/(평가 영상 예측 이미지) · meta.json · train.log
+  results/_jobs/              학습 프로세스와 주고받는 진행 상황·중단 표시
+  results/_served.json        서비스 중인 버전 포인터. 적용하면 그 가중치를 models/model.pt·onnx 로 복사한다
+  ※ 평가 영상에는 정답 라벨이 없어 mAP 아님 = 검출률(프레임당 검출 여부)+신뢰도. 실제 성능은 사람 GT 로 잰다(gt_eval.py).
 
-프레임 소스·캐시는 verify/autolabel.py 재사용. GPU 8GB: SAM2는 학습 전 반드시 해제.
+프레임 추출·저장소 경로는 autolabel.py 를 쓴다.
 """
 import base64
 import gc
@@ -96,7 +98,7 @@ VAL_CONF = 0.4
 # 비교 화면에서 한 프레임에 표시할 박스 상한(신뢰도 상위). 덜 학습된 모델이
 # 300개까지 뱉어 사진이 박스로 덮이는 것을 막는다. 전체 개수는 따로 표시한다.
 BOX_CAP = 12
-EPOCHS = 100
+EPOCHS = config.EPOCHS
 
 _IMG = {}          # SAM2 이미지 예측기 캐시(마스크 확인용)
 _LOCK = threading.Lock()
@@ -153,7 +155,7 @@ def _img_predictor():
     return _IMG["p"]
 
 def mask_preview(src, frame_idx, points):
-    """탭 점으로 그 프레임 SAM2 마스크 생성 → 포인트·마스크·박스를 한 이미지에 합쳐 반환 + 면적/박스. (학습 무관, 가벼움)"""
+    """탭 점으로 그 프레임 SAM2 마스크 생성 → 마스크·박스를 한 이미지에 합쳐 반환 + 면적/박스. (학습 무관, 가벼움)"""
     fs = autolabel._frames(src)
     if not fs or frame_idx < 0 or frame_idx >= len(fs):
         return {"error": "프레임 범위 밖"}
@@ -172,8 +174,7 @@ def mask_preview(src, frame_idx, points):
             masks, scores, _ = pred.predict(point_coords=pts, point_labels=lbls, multimask_output=True)
     m = masks[int(np.argmax(scores))].astype(bool)
     bb = _bbox(m)
-    # 한 이미지에 전부: 마스크(초록 오버레이) + 박스(주황) + 포인트(초록=부품/빨강=제외)
-    # 점·박스는 원본 해상도라 화면 표시크기에 맞춰 이미지 폭에 비례(왼쪽 CSS 점 8px 과 통일감)
+    # 한 이미지에 마스크(초록 오버레이) + 박스(주황).
     # 탭 점은 여기서 굽지 않는다. 화면이 HTML 로 같은 점을 얹어 주는데, 두 기준이 달라
     # 점 크기가 제각각이었다. gearbox 만 가로영상(1920x1080)이고 나머지는 세로(1080x1920)라
     # 같은 계산에서도 폭 대비 지름이 1.77% / 3.15% 로 갈렸고, HTML 점은 2.40% 였다.
@@ -204,8 +205,6 @@ def free_sam2():
     gc.collect(); torch.cuda.empty_cache()
 
 # ==================== (2) 영상 전파 → 라벨 생성 ====================
-
-# ==================== (3) 학습 ====================
 
 def _propagate_into(video, shots, labels_dir, boxs_dir, progress=None):
     """영상 하나를 SAM2 전파 → labels_dir 에 <stem>_<frame>.txt(YOLO 라벨),
@@ -369,9 +368,9 @@ def start_job(target, *args, active=None, **state):
     return {"job": jid}
 
 # ==================== 멀티클래스 부품 라벨링 (장비별 위저드) ====================
-# 여러 부품 영상을 한 세션 폴더(results/parts/<세션>/)에 누적. 파일명=<영상>_<프레임>.
-# 부품 하나씩: 탭 → 라벨 생성(전파) → 다음 부품. 다 모으면 34클래스로 통합 학습.
-# 학습 run = results/<시각>/ (model/·pred/·<부품>/·meta.json). 옛 results/parts/{_models,_active} 폐지.
+# 부품별 저장소(results/autolabels/<부품>/)에 라벨을 누적. 파일명=<영상>_<프레임>.
+# 부품 하나씩: 탭 → 라벨 생성(전파) → 다음 부품. 다 모으면 고른 부품만 통합 학습.
+# 학습 run = results/<시각>/ (train/·model/·pred/<부품>/·meta.json).
 # 개발자용 상세 로그(백그라운드 작업 추적): 회전 파일 + 타임스탬프 + 전체 트레이스백.
 # 사용자용 친절 로그(job["log"], 프론트 터미널)와 분리 저장.
 LOG_DIR = RESULTS / "_logs"
@@ -386,8 +385,8 @@ if not logger.handlers:
     logger.propagate = False
 
 # ==================== 부품별 영속 오토라벨 저장소 ====================
-# 오토라벨 산출(입력마스크+학습라벨)을 실험결과(results/)와 분리해 부품 폴더 아래 영속 보관한다.
-#   data/bell412/<부품>/autolabel/{images,labels,masks}  (파일명=<영상>_<프레임>)
+# 오토라벨 산출(학습라벨+확인 이미지)을 학습 결과(results/<시각>/)와 분리해 부품별로 영속 보관한다.
+#   results/autolabels/<부품>/{images/<영상>,labels,boxs}  (labels·boxs 파일명=<영상>_<프레임>)
 # 프론트는 여전히 '세션' 개념으로 동작하므로, 이 영속 저장소 전체를 단일 세션(PERSIST)처럼 합성해 노출한다.
 DATA_BELL = config.DATA_DIR / "bell412"
 PERSIST = "autolabel"          # 프론트에 노출하는 단일 영속 세션 이름
@@ -434,7 +433,7 @@ def _persist_videos():
     return videos
 
 def parts_sessions():
-    """부품별 영속 저장소(data/bell412/<부품>/autolabel)를 단일 세션(PERSIST)으로 합성해 반환(프론트 호환).
+    """부품별 영속 저장소(results/autolabels/<부품>)를 단일 세션(PERSIST)으로 합성해 반환(프론트 호환).
     videos={영상stem:{labels,frames}}, trained=현재 서비스 모델이 이미 가진 부품의 영상."""
     videos = _persist_videos()
     trained = []
@@ -461,7 +460,7 @@ def _clear_video(store, video):
 # ==================== 참조샷(탭 포인트) 영속 저장/로드 ====================
 # 라벨은 서버(autolabel/labels)에 영속하지만, 참조샷(사람이 찍은 탭 포인트)은 여태 프론트
 # localStorage 에만 있어 이관·타 브라우저에서 안 떴다. → 부품 폴더에 shots.json 으로 durable 보관.
-#   data/bell412/<부품>/autolabel/shots.json = {"<영상stem>": {"<프레임>": [[rx,ry,lab], ...]}}
+#   results/autolabels/<부품>/shots.json = {"<영상stem>": {"<프레임>": [[rx,ry,lab], ...]}}
 def _save_shots(video, shots):
     """이 영상의 참조샷(탭 포인트)을 그 부품 shots.json 에 병합 저장.
     shots=[[frame,[[rx,ry,lab],...]],...] (전파에 쓴 그 값). 그 영상(stem) 키만 새로 쓰고
@@ -586,7 +585,7 @@ def load_shots():
     return out
 
 def _run_parts_label(job_id, session, video, shots):
-    """부품 영상 하나 → SAM2 전파 → 그 부품 영속 저장소(data/bell412/<부품>/autolabel)에 <stem>_<프레임>로 누적.
+    """부품 영상 하나 → SAM2 전파 → 그 부품 영속 저장소(results/autolabels/<부품>)에 <stem>_<프레임>로 누적.
     video = 부품경로 키 또는 stem. 저장소는 부품경로 기반으로 유니크 해석, 파일명 접두어·반환 식별자는 stem."""
     j = JOBS[job_id]
     try:
@@ -743,15 +742,20 @@ def _pool_reuse(pool, oi, ol, n_syn, name2idx, logln):
     return made
 
 
+def _xyxy_to_yolo(bb, w, h):
+    """픽셀 박스 (x0, y0, x1, y1) → YOLO 라벨 값 (cx, cy, w, h), 이미지 크기 대비 0~1."""
+    return (bb[0] + bb[2]) / 2 / w, (bb[1] + bb[3]) / 2 / h, (bb[2] - bb[0]) / w, (bb[3] - bb[1]) / h
+
+
 def _synth_augment(oi, ol, logln, n_syn=400, cancelled=None, class_weights=None, names=None):
     """멀티클래스 학습셋(oi/ol)의 객체를 SAM2로 누끼 → 실배경에 copy-paste 합성 n_syn장 추가.
-    배경 과적합을 줄이는 opt-in 증강. 라벨의 원래 클래스 idx를 유지한다. (run_augtrain 로직을 멀티클래스로 일반화)"""
+    배경 과적합을 줄이는 opt-in 증강. 라벨의 원래 클래스 idx를 유지한다."""
     import random
     random.seed(0)
     # 합성에 쓰는 자원은 한 폴더에 모아 둔다.
     #   data/bell412/_synth/backgrounds/  누끼를 붙일 바닥(공장·격납고)
     #   data/bell412/_synth/occluders/    부품을 부분적으로 가릴 누끼(금속판넬 등, 알파 PNG)
-    synth_dir = config.BASE_DIR / "data" / "bell412" / "_synth"
+    synth_dir = config.PARTS_ROOT / "_synth"
     bgdir = synth_dir / "backgrounds"
     bgs = [str(p) for p in bgdir.rglob("*.jpg")] if bgdir.exists() else []
     ocdir = synth_dir / "occluders"
@@ -925,11 +929,10 @@ def _synth_augment(oi, ol, logln, n_syn=400, cancelled=None, class_weights=None,
                 ox = bb[0] + random.randint(-ow // 3, max(0, bw2 - ow // 2))
                 oy = bb[1] + random.randint(-oc2.shape[0] // 3, max(0, bh2 - oc2.shape[0] // 2))
                 _paste(bg, oc2, ox, oy)      # 라벨은 갱신하지 않는다
-            cx = (bb[0] + bb[2]) / 2 / W; cy = (bb[1] + bb[3]) / 2 / H
-            labels.append(f"{ci} {cx:.6f} {cy:.6f} {(bb[2] - bb[0]) / W:.6f} {(bb[3] - bb[1]) / H:.6f}")
+            box = _xyxy_to_yolo(bb, W, H)
+            labels.append("%d %.6f %.6f %.6f %.6f" % (ci, *box))
             items.append([names[ci] if names and ci < len(names) else str(ci),
-                          round(cx, 6), round(cy, 6),
-                          round((bb[2] - bb[0]) / W, 6), round((bb[3] - bb[1]) / H, 6)])
+                          *(round(v, 6) for v in box)])
         if labels:
             nm = f"syn_{k:05d}"
             if pool is not None:            # 보관소에 원본을 두고 세션에는 하드링크만 건다
@@ -955,9 +958,10 @@ def _synth_augment(oi, ol, logln, n_syn=400, cancelled=None, class_weights=None,
 # ---- 내부 평가용 영상 ----
 # data/bell412/<부품>/eval/*.mp4 : 성능 확인용 미학습 영상. 부품 폴더 안에 두어 그 부품의 자료가
 # 한자리에 모이게 한다. autolabel._videos() 가 'eval' 폴더를 제외하므로 등록·목록·학습 화면에는
-# 보이지 않는다. 프레임 저장소 규칙은 부품 영상과 같다(results/autolabels/<부품>/images/<stem>).
+# 보이지 않는다. 프레임은 results/autolabels/eval/images/<stem> 에 쌓인다(autolabel.part_root_of 가
+# videos 가 아닌 폴더는 그 폴더 이름을 저장소 이름으로 쓴다).
 def eval_videos(part):
-    d = config.DATA_DIR / "bell412" / part / "eval"
+    d = config.PARTS_ROOT / part / "eval"
     return sorted(f for f in d.glob("*") if f.suffix.lower() in autolabel.VIDEO_EXT) if d.is_dir() else []
 
 
@@ -1008,8 +1012,59 @@ class _Cancelled(Exception):
     안 멈춘다) 배치 콜백에서 이 예외를 올려 학습 루프를 즉시 빠져나온다."""
 
 
+def _stage_labels(j, lbls, sel, name2idx, oi, ol):
+    """부품별 라벨(class 0)을 골라 학습 폴더(oi 이미지 · ol 라벨)에 재색인해 넣는다.
+
+    lbls = results/autolabels/<부품>/labels/<영상>_<프레임>.txt 목록, sel = 학습할 클래스 집합(None 이면 전체).
+    돌려주는 값: (names, per, miss, input_cnt)
+      names  학습 클래스. 이 순서가 라벨 번호이자 model.names 다(이하 클래스 표기 · 인덱스의 기준)
+      per    {클래스: 넣은 장수}, miss {코드표에 없는 클래스: 버린 장수}, input_cnt 고른 부품의 라벨 총수
+    """
+    def _cls_of(lp):   # 부품 판정 = 라벨이 놓인 부품 폴더명(파일명 아님 → 안 꼬임)
+        # 폴더명이 코드표·클래스명과 글자 그대로 같아야 한다. 카테고리 접두(Igb_·Tailrotor_·Tools_)가
+        # 있어 소문자로 바꾸면 코드표(part_codes.json)와 안 맞아 전량 miss 로 탈락한다.
+        return re.sub(r"\s+", "_", lp.parent.parent.name)
+
+    if sel is not None:   # 선택한 부품만 산입 대상 → 진행바 분모도 선택분만
+        lbls = [p for p in lbls if _cls_of(p) in sel]
+    n_total = len(lbls)
+    j.update(ingest_total=n_total, ingest_done=0)         # 산입 진행바(선택 부품 기준)
+    per, miss = {}, {}
+    # 1차 스캔: 부품별 라벨 수집.
+    # 전역 목록(part_codes.json)을 그대로 쓰면 미학습 부품 뉴런이 남아 오검출 → 실제 학습 부품만 0..N-1 재색인.
+    staged = []          # [(이미지경로, stem, 부품클래스, [박스4값,...]), ...]
+    for k, lp in enumerate(lbls, 1):
+        if k % 20 == 0 or k == n_total:
+            j.update(ingest_done=k)                       # 산입 진행 실시간 갱신
+            if j.get("cancel"):                           # 학습 전(라벨 산입) 단계에서도 중단이 먹게
+                raise _Cancelled
+        cls = _cls_of(lp)
+        if cls not in name2idx:
+            miss[cls] = miss.get(cls, 0) + 1; continue   # 코드표 미등록 부품 → 산입 실패
+        video = _video_stem(lp.stem)                     # 라벨 <video>_<frame> → 이미지 images/<video>/<frame>.jpg
+        ip = lp.parent.parent / "images" / video / f"{lp.stem[len(video) + 1:]}.jpg"
+        if not ip.exists():
+            continue                                     # 대응 프레임 이미지 없음 → 산입 실패
+        boxes = [p[1:5] for p in (l.split() for l in lp.read_text(encoding="utf-8").splitlines()) if len(p) == 5]
+        if not boxes:
+            continue                                     # 빈 라벨 → 산입 실패
+        staged.append((ip, lp.stem, cls, boxes))
+        per[cls] = per.get(cls, 0) + 1
+    # 압축 클래스공간: 실제 학습되는 부품만 정렬해 0..N-1 로 재색인(모델 nc = 학습 부품 수)
+    names = sorted(per)
+    cidx = {c: i for i, c in enumerate(names)}
+    for _k, (ip, stem, cls, boxes) in enumerate(staged):   # 2차: 재색인 인덱스로 이미지·라벨 기록(<stem>=<video>_<frame>)
+        if _k % 200 == 0 and j.get("cancel"):
+            raise _Cancelled
+        shutil.copy(ip, oi / f"{stem}.jpg")
+        (ol / f"{stem}.txt").write_text(
+            "\n".join(f"{cidx[cls]} {b[0]} {b[1]} {b[2]} {b[3]}" for b in boxes) + "\n",
+            encoding="utf-8")
+    return names, per, miss, n_total
+
+
 def _run_multiclass(job_id, session, epochs, only_classes=None, augment=False):
-    """세션에 누적된 per-part 라벨(class 0) → 영상명→부품→클래스 remap → YOLO 학습 → 검출 평가.
+    """부품별 저장소의 라벨(class 0) → 폴더명으로 클래스 재색인 → YOLO 학습 → 검출 평가.
     only_classes 지정 시 그 클래스만 학습. augment=True면 학습 전 배경 합성 증강 추가."""
     j = JOBS[job_id]
 
@@ -1050,15 +1105,6 @@ def _run_multiclass(job_id, session, epochs, only_classes=None, augment=False):
         if not store_lbls:
             raise RuntimeError("오토라벨 라벨이 없습니다. 부품을 먼저 탭·라벨 생성하세요.")
 
-        def _part_of_label(lp):     # results/autolabels/<부품>/labels/<file> → 부품폴더명
-            return lp.parent.parent.name
-
-        def _img_of_label(lp):      # 라벨 <video>_<frame> → 이미지 images/<video>/<frame>.jpg
-            ls = lp.stem
-            video = _video_stem(ls)
-            frame = ls[len(video) + 1:]
-            return lp.parent.parent / "images" / video / f"{frame}.jpg"
-
         # 1) 클래스 매핑 통합 (학습 입력 스테이징 = results/<시각>/train)
         j.update(stage="build", note="라벨 클래스 매핑 통합")
         logln("라벨 클래스 매핑 통합 중...", "info")
@@ -1075,56 +1121,13 @@ def _run_multiclass(job_id, session, epochs, only_classes=None, augment=False):
             gone = (set(sv.get("classes", [])) - sel) if sv else set()
             if gone:
                 logger.info(f"[multiclass:{job_id}] 선택 {len(sel)}종만 학습 · 서비스 모델의 {len(gone)}종 제외")
-        per, miss = {}, {}
-        input_cnt = 0        # 선택한 클래스의 자동생성 라벨(입력 데이터) 총수
-        drop_noimg = 0       # 대응 이미지 없음으로 산입 제외
-        drop_empty = 0       # 빈 라벨(유효 박스 없음)로 산입 제외
-        lbls = store_lbls
-        if sel is not None:   # 선택한 부품만 산입 대상 → 진행바 분모도 선택분만
-            lbls = [p for p in store_lbls if re.sub(r"\s+", "_", _part_of_label(p)) in sel]
-        n_total = len(lbls)
-        j.update(ingest_total=n_total, ingest_done=0)         # 산입 진행바(선택 부품 기준)
-        # 1차 스캔: 부품별 라벨 수집. 부품 판정 = 라벨이 놓인 부품 폴더명(파일명 아님 → 안 꼬임).
-        # 전역 목록(part_codes.json)을 그대로 쓰면 미학습 부품 뉴런이 남아 오검출 → 실제 학습 부품만 0..N-1 재색인.
-        staged = []          # [(이미지경로, stem, 부품클래스, [박스4값,...]), ...]
-        for k, lp in enumerate(lbls, 1):
-            if k % 20 == 0 or k == n_total:
-                j.update(ingest_done=k)                       # 산입 진행 실시간 갱신
-                if j.get("cancel"):                           # 학습 전(라벨 산입) 단계에서도 중단이 먹게
-                    raise _Cancelled
-            part = _part_of_label(lp)
-            cls = re.sub(r"\s+", "_", part)   # 2026-09-07 .lower() 제거: 폴더명이 코드표·클래스명과
-            # 글자 그대로 같아야 한다. 카테고리 접두(Igb_·Tailrotor_·Tools_)를 쓰면서
-            # 소문자로 바꾸면 코드표(part_codes.json)와 안 맞아 전량 miss 로 탈락했다.
-            if sel is not None and cls not in sel:
-                continue
-            input_cnt += 1
-            if cls not in name2idx:
-                miss[cls] = miss.get(cls, 0) + 1; continue   # 코드표 미등록 부품 → 산입 실패
-            ip = _img_of_label(lp)
-            if not ip.exists():
-                drop_noimg += 1; continue                    # 대응 프레임 이미지 없음 → 산입 실패
-            boxes = [p[1:5] for p in (l.split() for l in lp.read_text(encoding="utf-8").splitlines()) if len(p) == 5]
-            if not boxes:
-                drop_empty += 1; continue                    # 빈 라벨 → 산입 실패
-            staged.append((ip, lp.stem, cls, boxes))
-            per[cls] = per.get(cls, 0) + 1
-        # 압축 클래스공간: 실제 학습되는 부품만 정렬해 0..N-1 로 재색인(모델 nc = 학습 부품 수)
-        train_names = sorted(per.keys())
-        cidx = {c: i for i, c in enumerate(train_names)}
-        for _k, (ip, stem, cls, boxes) in enumerate(staged):   # 2차: 재색인 인덱스로 이미지·라벨 기록(<stem>=<video>_<frame>)
-            if _k % 200 == 0 and j.get("cancel"):
-                raise _Cancelled
-            shutil.copy(ip, oi / f"{stem}.jpg")
-            (ol / f"{stem}.txt").write_text(
-                "\n".join(f"{cidx[cls]} {b[0]} {b[1]} {b[2]} {b[3]}" for b in boxes) + "\n",
-                encoding="utf-8")
+        names, per, miss, input_cnt = _stage_labels(j, store_lbls, sel, name2idx, oi, ol)
         # 배경(네거티브) 산입: 부품이 없는 사진 = 라벨 파일 없이 이미지만 넣는다.
         # YOLO 는 라벨 없는 이미지를 '여기엔 아무 것도 없다'로 배운다(background). 클래스는 만들지 않는다.
         # 없으면 모델이 처음 보는 장면에서 36개 중 가장 비슷한 걸 골라 버린다(사무실 시리얼 사진을
         # gearbox 0.85 로 잡던 사고). 권장 비율은 학습셋의 10% 안쪽.
         n_bg = 0
-        for _k, bp in enumerate(sorted((config.DATA_DIR / "bell412" / "_negatives" / "images").glob("*.jpg"))):
+        for _k, bp in enumerate(sorted((config.PARTS_ROOT / "_negatives" / "images").glob("*.jpg"))):
             if _k % 100 == 0 and j.get("cancel"):
                 raise _Cancelled
             shutil.copy(bp, oi / f"bg_{bp.stem}.jpg")         # 라벨 파일을 쓰지 않는다 = 배경
@@ -1132,12 +1135,10 @@ def _run_multiclass(job_id, session, epochs, only_classes=None, augment=False):
         if n_bg:
             logln(f"배경 사진 {n_bg}장 산입", "info")
 
-        names = train_names        # 이하 클래스 표기·인덱스는 모두 압축공간 기준(model.names·검출평가와 일치)
         n_img = sum(per.values())
         if n_img < 5:
             raise RuntimeError(f"통합 라벨 부족({n_img}). 부품을 더 탭하세요. 미매핑: {miss}")
         # 학습률(산입률) = 정상 산입 ÷ 입력 × 100
-        miss_total = sum(miss.values())
         learn_rate = round(n_img / input_cnt * 100, 1) if input_cnt else 0.0
         j.update(input_total=input_cnt, ingested=n_img, learn_rate=learn_rate)
         # 학습률 로그는 학습 완료 후에 출력(산입 + 1 Epoch 완료가 확정돼야 학습률로 성립)
@@ -1178,7 +1179,7 @@ def _run_multiclass(job_id, session, epochs, only_classes=None, augment=False):
         #   RTX 5090(32GB) + 11m : 32 까지 됨      RTX 4060(8GB) + 11m : 4 권장
         #   config.TRAIN_BATCH 로 조절하고, 환경변수 XR_TRAIN_BATCH 가 있으면 그게 우선한다.
         batch = int(os.environ.get("XR_TRAIN_BATCH", getattr(config, "TRAIN_BATCH", 8)))
-        logln(f"YOLO 학습 시작 (model={config.PRETRAINED}, epochs={epochs}, imgsz=640, "
+        logln(f"YOLO 학습 시작 (model={config.PRETRAINED}, epochs={epochs}, imgsz={config.IMG_SIZE}, "
               f"batch={batch}, device=0)", "info")
         model_dir = sess / "model"
         model = YOLO(config.PRETRAINED)
@@ -1249,8 +1250,8 @@ def _run_multiclass(job_id, session, epochs, only_classes=None, augment=False):
             _dflt = 0 if (os.name == "nt" or platform.machine() in ("aarch64", "arm64"))                 else int(getattr(config, "TRAIN_WORKERS", 8))
             workers = int(os.environ.get("XR_TRAIN_WORKERS", _dflt))
             # 램 캐시도 기기를 본다. 토르에서 35,276장을 램에 올리는 동안 프로세스가 I/O 대기
-            # (D 상태)로 통째로 멈춰 대시보드 API 가 20초 타임아웃으로 죽었다. 학습이 이 프로세스의
-            # 스레드라서 같이 멈춘다. 워커 0(Jetson 교착 회피)과 겹치면 적재를 전부 이 프로세스가 한다.
+            # (D 상태)로 통째로 멈춰 대시보드 API 가 20초 타임아웃으로 죽었다. 그때는 학습이 대시보드
+            # 프로세스의 스레드라서 같이 멈췄다. 워커 0(Jetson 교착 회피)과 겹치면 적재를 전부 이 프로세스가 한다.
             _cdflt = ("none" if platform.machine() in ("aarch64", "arm64")
                       else getattr(config, "TRAIN_CACHE", "ram"))
             cache = os.environ.get("XR_TRAIN_CACHE", _cdflt)
@@ -1259,7 +1260,7 @@ def _run_multiclass(job_id, session, epochs, only_classes=None, augment=False):
             mixup = float(os.environ.get("XR_MIXUP", getattr(config, "MIXUP", 0.2)))
             logln(f"학습 조건: batch {batch} · workers {workers} · cache {cache} · "
                   f"mixup {mixup} · degrees 15", "info")
-            model.train(data=str(yml), epochs=epochs, imgsz=640, batch=batch, device=0,
+            model.train(data=str(yml), epochs=epochs, imgsz=config.IMG_SIZE, batch=batch, device=0,
                         workers=workers, cache=cache, mixup=mixup, degrees=15.0,
                         project=str(runs_dir), name="model", exist_ok=True, verbose=False,
                         plots=False, val=False)
@@ -1284,14 +1285,14 @@ def _run_multiclass(job_id, session, epochs, only_classes=None, augment=False):
         if j.get("cancel"):
             raise _Cancelled
         try:   # XR 배포용 ONNX 자동 변환(onnx 미설치 등 실패 시 건너뜀)
-            onnx_src = Path(model.export(format="onnx", imgsz=640))
+            onnx_src = Path(model.export(format="onnx", imgsz=config.IMG_SIZE))
         except Exception as e:
             logln(f"ONNX 변환 건너뜀 ({type(e).__name__})", "info")
         del model; gc.collect(); torch.cuda.empty_cache()
 
         # 3) test 영상 검출 평가 (정답 라벨 없어 mAP 아님 = 검출률+신뢰도+클래스분포+육안)
         eval_res = []
-        # 학습한 부품 중 내부 평가 영상(data/_eval/<부품>)이 있는 것만 검출률을 낸다. 없으면 건너뛴다.
+        # 학습한 부품 중 내부 평가 영상(data/bell412/<부품>/eval)이 있는 것만 검출률을 낸다. 없으면 건너뛴다.
         tests = [(cls, vp) for cls in sorted(per.keys()) for vp in eval_videos(cls)]
         if tests:
             j.update(stage="eval", eval_total=len(tests), eval_done=0, eval_frac=0.0)
@@ -1309,7 +1310,7 @@ def _run_multiclass(job_id, session, epochs, only_classes=None, augment=False):
                     if _fi % 10 == 0 and j.get("cancel"):
                         raise _Cancelled
                     im = _rd(p)
-                    r = det.predict(source=im, conf=VAL_CONF, imgsz=640, verbose=False)[0]
+                    r = det.predict(source=im, conf=VAL_CONF, imgsz=config.IMG_SIZE, verbose=False)[0]
                     if len(r.boxes):
                         hit += 1
                         for b, c, cl in zip(r.boxes.xyxy.cpu().numpy(), r.boxes.conf.cpu().numpy(),
@@ -1787,7 +1788,7 @@ def _run_compare(job_id, session, base_model_id=None):
         base_set = set(base_classes)
         base_label = (base.get("label") or base.get("session")) if base else "기존 모델 없음"
 
-        # 클래스 → 비교에 쓸 영상. 내부 평가 영상(data/_eval/<부품>)이 있으면 그것(미학습),
+        # 클래스 → 비교에 쓸 영상. 내부 평가 영상(data/bell412/<부품>/eval)이 있으면 그것(미학습),
         # 없으면 그 부품 영상 아무거나(학습에 쓴 영상일 수 있음 = in-sample).
         vid_by_class = {}
         for vp in autolabel._videos():
@@ -1950,7 +1951,7 @@ def delete_model(model_id):
     return {"ok": True, "model_id": model_id}
 
 # ==================== 학습 데이터(생성 라벨) 검수·삭제 ====================
-# 라벨은 부품별 영속 저장소(data/bell412/<부품>/autolabel)에 있고, 프론트에는 단일 세션(PERSIST)으로 노출.
+# 라벨은 부품별 영속 저장소(results/autolabels/<부품>)에 있고, 프론트에는 단일 세션(PERSIST)으로 노출.
 # 프레임 파일명(<영상>_<프레임>)만으로 어느 부품 저장소인지 역추적한다(session 인자는 무시).
 
 def labeled_parts():
