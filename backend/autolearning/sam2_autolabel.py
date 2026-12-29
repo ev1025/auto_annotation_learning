@@ -1168,7 +1168,8 @@ def _run_multiclass(job_id, session, epochs, only_classes=None, augment=False):
         j.update(input_total=input_cnt, ingested=n_img, learn_rate=learn_rate)
         # 학습률 로그는 학습 완료 후에 출력(산입 + 1 Epoch 완료가 확정돼야 학습률로 성립)
         yml = sess / "train" / "data.yaml"
-        nb = "\n".join(f"  {i}: {n}" for i, n in enumerate(names))
+        # 이름에 따옴표가 없으면 412_010_100 은 숫자로, no · null 은 거짓 · 빈 값으로 읽혀 다른 이름으로 학습된다
+        nb = "\n".join(f"  {i}: {json.dumps(n, ensure_ascii=False)}" for i, n in enumerate(names))
         d = oi.resolve().as_posix()
         yml.write_text(f"path: {(sess / 'train').resolve().as_posix()}\ntrain:\n  - {d}\nval:\n  - {d}\nnames:\n{nb}\n",
                        encoding="utf-8")

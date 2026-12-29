@@ -100,7 +100,8 @@ def main():
     made = sa._synth_augment(di, dl, log, n_syn=N_SYN) or 0      # 배경 합성 증강(대시보드와 같은 함수)
     log(f"배경 합성 {made}장 추가 · 학습셋 총 {sum(counts.values()) + made}장")
 
-    names = "\n".join(f"  {i}: {c}" for i, c in enumerate(CLASSES))
+    # 이름에 따옴표가 없으면 412_010_100 이 숫자로 읽힌다
+    names = "\n".join(f"  {i}: {json.dumps(c, ensure_ascii=False)}" for i, c in enumerate(CLASSES))
     yml = run / "data.yaml"
     yml.write_text(f"train: {di.resolve().as_posix()}\nval: {di.resolve().as_posix()}\nnames:\n{names}\n",
                    encoding="utf-8")

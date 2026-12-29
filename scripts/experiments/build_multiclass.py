@@ -108,9 +108,9 @@ def main():
     covered = set(per); allc = set(names)
     if allc - covered:
         print(f"  ⚠️ 아직 라벨 없는 클래스({len(allc-covered)}): {sorted(allc-covered)}")
-    # data.yaml
+    # data.yaml (이름에 따옴표가 없으면 412_010_100 이 숫자로 읽힌다)
     yml = out + "/data.yaml"
-    nb = "\n".join(f"  {i}: {n}" for i, n in enumerate(names))
+    nb = "\n".join(f"  {i}: {json.dumps(n, ensure_ascii=False)}" for i, n in enumerate(names))
     open(yml, "w", encoding="utf-8").write(f"path: {os.path.abspath(out)}\ntrain:\n  - images\nval:\n  - images\nnames:\n{nb}\n")
     json.dump({"run": runid, "labels_src": src, "n_images": sum(per.values()), "per_class": per,
                "classes": names}, open(out + "/meta.json", "w", encoding="utf-8"), ensure_ascii=False, indent=2)

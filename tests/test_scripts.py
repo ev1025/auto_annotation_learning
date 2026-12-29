@@ -17,6 +17,8 @@ import build_multiclass   # noqa: E402
 import compare_models_gt   # noqa: E402
 import eval_gt   # noqa: E402
 import gt_bootstrap   # noqa: E402
+import sam2_autolabel as sa   # noqa: E402
+from ultralytics.utils import YAML   # noqa: E402
 
 PARTS = _env.config.PARTS_ROOT
 
@@ -63,6 +65,40 @@ class GtDataset(unittest.TestCase):
         self.assertEqual((1, ["b"]), (row["gt_images"], row["gt_parts"]))
         self.assertEqual({"error": "IndexError"}, row["per_class_ap50"])
         self.assertIn("IndexError: list index out of range", said.getvalue())
+
+
+class DataYaml(unittest.TestCase):
+    """data.yaml 에 적은 부품 이름을 ultralytics 가 글자 그대로 읽는지(대시보드 학습 · 스크립트 3개)."""
+    NAMES = ["412_010_100", "Igb_nut", "no", "null", "볼트"]      # 이름순. 대시보드 학습은 이 순서로 번호를 매긴다
+
+    def test_class_names_are_read_back_as_written(self):
+        _env.reset()
+        for n in self.NAMES:
+            _env.make_part(n, frames=5)
+        table = _env.TMP / "data" / "part_codes.json"
+        table.write_text(json.dumps({n: i for i, n in enumerate(self.NAMES)}), encoding="utf-8")
+        got = []
+
+        def train(data, **kw):                  # 학습은 하지 않고 ultralytics 가 이름을 어떻게 읽는지만 본다
+            got.append(YAML.load(data)["names"])
+            raise RuntimeError("stop")
+
+        model = SimpleNamespace(add_callback=lambda *a: None, train=train)
+        with mock.patch.dict(sys.modules, ultralytics=SimpleNamespace(YOLO=lambda w: model)), \
+                mock.patch.dict(sa.JOBS, t={}), \
+                mock.patch.multiple(build_multiclass, BASE=str(_env.TMP), PART_CODES=str(table)), \
+                mock.patch.object(sys, "argv", ["x", "--labels", str(_env.TMP)]), \
+                mock.patch.dict(os.environ, XR_BASE=str(_env.TMP), XR_CLASSES=",".join(self.NAMES)), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            sa._run_multiclass("t", "s", 1)     # 오류는 안에서 받아 기록한다
+            yml, _ = eval_gt.build_dataset([], dict(enumerate(self.NAMES)), _env.TMP / "results" / "gt")
+            got.append(YAML.load(yml)["names"])
+            with self.assertRaisesRegex(RuntimeError, "stop"):
+                build_multiclass.main()
+            with self.assertRaisesRegex(RuntimeError, "stop"):
+                runpy.run_path(str(_env.ROOT / "scripts" / "experiments" / "train_2class_server.py"),
+                               run_name="__main__")
+        self.assertEqual([dict(enumerate(self.NAMES))] * 4, got)
 
 
 class BenchInfer(unittest.TestCase):

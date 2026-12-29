@@ -68,8 +68,10 @@ def build_dataset(parts, names, out):
             n_box += len(lines)
         used.append(part)
     yaml = out / "data.yaml"
+    # 이름에 따옴표가 없으면 412_010_100 이 숫자로 읽힌다
     yaml.write_text("path: {}\ntrain: images\nval: images\nnames:\n{}\n".format(
-        out.as_posix(), "\n".join(f"  {i}: {n}" for i, n in sorted(names.items()))), encoding="utf-8")
+        out.as_posix(), "\n".join(f"  {i}: {json.dumps(n, ensure_ascii=False)}" for i, n in sorted(names.items()))),
+        encoding="utf-8")
     return yaml, {"parts": used, "skipped": skipped, "images": n_img, "boxes": n_box}
 
 
