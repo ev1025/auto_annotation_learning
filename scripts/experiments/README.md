@@ -7,7 +7,7 @@
 
 | 파일 | 역할 | 산출물 |
 |------|------|--------|
-| `point_ref_lib.py` | 포인트 참조 라벨링 **공용 함수**(load_img·embed·candidates·nms·write_label + SAM/DINO 상수). `backend/autolearning/autolabel.py` 가 import 한다. **삭제 금지(의존)** | - |
+| `point_ref_lib.py` | 포인트 참조 라벨링 **공용 함수**(load_img·embed·candidates·nms·write_label + SAM/DINO 상수). 라벨 생성이 SAM2 로 바뀐 뒤로 **지금 부르는 파일이 없다** | - |
 | `build_multiclass.py` | 클래스 목록 로드·영상→부품 매핑 등 다중클래스 학습 공용 헬퍼. `sam2_autolabel.py` 가 import 한다. **삭제 금지(의존)** | - |
 | `train_2class_server.py` | 서버(RTX5090)에서 오토라벨 결과로 학습 → 토르에 넣을 `best.pt` + `meta.json` 생성. 대시보드와 같은 재료·같은 증강을 쓴다 | `results/experiments/train_multi/<시각>/` |
 | `compare_models_gt.py` | 여러 가중치를 **같은 GT**로 재서 비교(클래스별 AP·mAP50·mAP50-95). 학습 로그의 mAP 는 train=val 이라 포화되므로 모델 비교는 이 스크립트로만 판단한다 | `results/experiments/compare_gt/<시각>/` |

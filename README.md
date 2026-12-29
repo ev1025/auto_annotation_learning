@@ -385,6 +385,7 @@ GET http://<서버IP>:7862/api/xr/parts/Igb_gearbox/model3d
 `POST /reload` 로 재시작 없이 반영한다.
 
 ```bash
+export XR_SERVE_DIR=<XR 서버 폴더 절대 경로>
 bash deploy/sync_xr_server.sh            # 수동 1회
 bash deploy/sync_xr_server.sh --install  # 파일 감시(systemd path unit)로 자동화
 ```
@@ -426,7 +427,7 @@ venv\Scripts\python.exe backend/db/migrate_from_files.py          # --dry-run �
 venv\Scripts\python.exe scripts/eval_gt.py                        # 현재 서비스 모델
 venv\Scripts\python.exe scripts/eval_gt.py --weights <best.pt>    # 특정 모델
 
-# 단위 시험(DB 서버 · GPU · 모델 없이 돈다)
+# 단위 시험(DB 서버 · GPU · 모델 없이 돈다). API 시험에는 httpx 가 더 필요하다(pip install httpx)
 venv\Scripts\python.exe -m unittest discover -s tests
 ```
 

@@ -2,7 +2,7 @@
 """point_ref_lib.py - 포인트 참조 라벨링 공용 헬퍼.
 
 SAM 후보 분할 + DINOv2 임베딩 유사도 매칭에 쓰는 순수 함수 모음.
-verify/autolabel.py 가 import(load_img·embed·candidates·nms·write_label·REF_TAU·SAM_CKPT).
+지금 부르는 파일은 없다(라벨 생성은 SAM2 를 쓰는 backend/autolearning/sam2_autolabel.py 가 한다).
 (구 exp_selftrain_video.py 의 실험 파이프라인 코드는 SAM2 전환으로 폐기, 헬퍼만 남김.)
 """
 from pathlib import Path

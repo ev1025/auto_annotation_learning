@@ -83,7 +83,7 @@ def _jpeg(b, missing, cache=None):
 
 @app.get("/api/db/status")
 def api_db_status():
-    """DB 연결 상태와 행 수(운영 확인용). 화면 상단 배너가 이걸 본다."""
+    """DB 연결 상태와 행 수(운영 확인용). deploy/install_thor.sh 가 설치 뒤에 부른다."""
     try:
         return {"source": "db", "db": True, "counts": _db_reads.counts()}
     except Exception as e:   # noqa: BLE001
@@ -186,7 +186,7 @@ def api_part_video_delete(pid: int, stem: str):
 @app.get("/api/parts/{pid}/video/{stem}/file")
 def api_part_video_file(pid: int, stem: str, request: Request):
     """미리보기 재생용 영상 스트리밍. Range 를 처리해야 <video> 에서 탐색(시크)이 된다.
-    (StarletteFileResponse 는 부분 응답을 안 하므로 직접 206 을 만든다)"""
+    (옛 starlette 의 FileResponse 는 부분 응답을 안 해서 직접 206 을 만든다)"""
     if not reg:
         return _need_reg()
     fp = reg.video_file_path(pid, stem)
@@ -274,7 +274,7 @@ def api_autolabel_frame(src: str, idx: int, w: int = 960):
 
 
 ### ---- 추론 중계(/api/detect) ----
-# Unity 구현 규격서 §7 에 있는 계약 API 다. 프론트 전용이 아니니 프론트를 걷어도 지우지 않는다.
+# Unity 구현 규격서(저장소 밖 문서) §7 에 있는 계약 API 다. 프론트 전용이 아니니 프론트를 걷어도 지우지 않는다.
 # 처음 만든 이유: 추론서버(:9412)는 CORS 를 열지 않았고 포트도 달라 브라우저(recog.html)가
 # 직접 부르면 막혔다. 대시보드(:7862)가 한 번 받아서 넘긴다(= 호출자는 포트 하나만 알면 된다).
 YOLO_URL = os.environ.get("YOLO_SERVER_URL", "http://127.0.0.1:9412").rstrip("/")
@@ -609,10 +609,10 @@ def api_gt_eval(payload: dict = Body(...)):
 
 
 # ---- 시나리오1 GT 만들기(일회용 화면) ----
-# 영상 선택·임계값 조절을 두지 않는다. 심사 기준(conf 0.70)으로만 5종 x 10컷을 모은다.
+# 영상 선택·임계값 조절을 두지 않는다. 평가영상 전체를 gt_eval.PICK_CONF 로 훑어 부품별 후보를 모은다.
 @app.post("/api/gt/collect")
 def api_gt_collect(payload: dict = Body(default={})):
-    return _gt(lambda: ge.start_collect(int((payload or {}).get("step", 15))))
+    return _gt(ge.start_collect, (payload or {}).get("step", 15))
 
 
 @app.get("/api/gt/collect/result")

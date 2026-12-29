@@ -252,9 +252,8 @@ def _propagate_into(video, shots, labels_dir, boxs_dir, progress=None):
         bb = _bbox(mk) if mk is not None else None
         nm = f"{stem}_{p.stem}"   # 영상stem_번호 → 라벨/boxs 한 폴더에 통합해도 안 겹침
         if bb and (bb[2] - bb[0]) > 10 and (bb[3] - bb[1]) > 10:
-            cx, cy = (bb[0] + bb[2]) / 2 / w, (bb[1] + bb[3]) / 2 / h
-            bw, bh = (bb[2] - bb[0]) / w, (bb[3] - bb[1]) / h
-            (labels_dir / f"{nm}.txt").write_text(f"0 {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}\n", encoding="utf-8")
+            (labels_dir / f"{nm}.txt").write_text("0 %.6f %.6f %.6f %.6f\n" % _xyxy_to_yolo(bb, w, h),
+                                                  encoding="utf-8")
             boxed = _rd(p).copy()                       # 박스 확인 이미지(라벨된 전 프레임)
             _r, _bt, _ew = _ov_sizes(w, h)
             cv2.rectangle(boxed, (bb[0], bb[1]), (bb[2], bb[3]), (0, 165, 255), _bt)
@@ -1459,7 +1458,7 @@ def start_multiclass(session, epochs, only_classes=None, augment=False):
 
 
 def _spawn_multiclass(epochs, only_classes, augment):
-    session = PERSIST                              # 단일 영속 세션(입력=부품폴더, 출력=results/parts/autolabel)
+    session = PERSIST                              # 단일 영속 세션(입력=부품폴더, 출력=results/<시각>)
     jid = uuid.uuid4().hex[:8]
     JOBS_DIR.mkdir(parents=True, exist_ok=True)
     spec = {"job": jid, "session": session, "epochs": epochs,

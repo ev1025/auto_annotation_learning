@@ -45,9 +45,8 @@ def _foreign_keys(conn, _rec):
 @atexit.register
 def _cleanup():
     logging.shutdown()                                    # 열린 로그 파일이 있으면 윈도우가 폴더를 못 지운다
-    for name in ("db.session", "session"):
-        if name in sys.modules:
-            sys.modules[name].engine.dispose()
+    if "db.session" in sys.modules:
+        sys.modules["db.session"].engine.dispose()
     shutil.rmtree(TMP, ignore_errors=True)
 
 

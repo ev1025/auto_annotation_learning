@@ -3,6 +3,7 @@ ultralytics>=8.3.0        # YOLO 학습/추론/ONNX export
 fastapi>=0.110            # 대시보드·추론 API 웹 프레임워크
 uvicorn[standard]>=0.29   # ASGI 서버
 python-multipart>=0.0.9   # FastAPI 파일 업로드(multipart/form-data) 처리
+requests>=2.23.0          # 대시보드가 추론 서버(/detect · /health)로 중계
 pillow>=10.0              # 이미지 디코딩
 numpy>=1.26
 opencv-python>=4.9        # 프레임 추출·합성 증강·결과 시각화
@@ -29,4 +30,4 @@ PyYAML>=6.0
 # 참고: torch 는 ultralytics 가 끌어오지만, GPU(CUDA) 사용 시에는
 #       https://pytorch.org 안내대로 CUDA 버전에 맞는 torch 를 먼저 설치한다.
 #       예) pip install torch --index-url https://download.pytorch.org/whl/cu124
-#       Jetson(Thor)은 pip 기본 휠이 없다. L4T 베이스 이미지에 들어 있는 torch 를 그대로 쓴다.
+#       Jetson(Thor)은 deploy/Dockerfile.thor 처럼 https://download.pytorch.org/whl/cu130 휠을 먼저 설치한다.

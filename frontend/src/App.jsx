@@ -223,7 +223,9 @@ function AutoLabelView({ onPrep, active }) {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ video: keyOf(src), frame,
                              points: (pts || []).map(p => [p.rx, p.ry, p.lab]) })
-    }).catch(() => {})   // 실패해도 화면은 막지 않는다. 다음 탭에서 다시 보낸다
+    }).then(x => x.json())
+      .then(r => { if (r.error) setAlertMsg(m => m || `찍은 점을 저장하지 못했습니다: ${r.error}`) })
+      .catch(() => {})   // 통신 실패로는 화면을 막지 않는다. 다음 탭에서 다시 보낸다
   }
   const updateCurSaved = (fn) => setPtsBySrc(prev => {
     const vp = fn(prev[src] || {})
