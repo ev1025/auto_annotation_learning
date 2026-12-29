@@ -28,6 +28,11 @@ YOLO_SERVER_URL = os.environ.get("YOLO_SERVER_URL", f"http://127.0.0.1:{YOLO_SER
 # --- 데이터셋 경로 ---
 DATA_DIR = BASE_DIR / "data"          # 모든 데이터(원본·데이터셋·등록영상)의 단일 루트
 DATA_YAML = BASE_DIR / "data.yaml"
+PARTS_ROOT = DATA_DIR / "bell412"     # 부품 폴더(<부품>/videos · gt · 3d)의 상위
+VIDEO_EXT = {".mp4", ".avi", ".mov", ".mkv"}   # 등록·평가 영상 확장자(소문자 비교용)
+# 라벨·프레임 저장소(results/<트리>/<부품>/{images,labels,boxs}).
+# 밝기보정(톤매핑) 프레임으로 학습할 때만 XR_AUTOLABELS=autolabels_tm 으로 트리를 바꾼다
+AUTOLABELS = BASE_DIR / "results" / (os.environ.get("XR_AUTOLABELS") or "autolabels")
 
 # --- 임계값 ---
 AUTO_LABEL_CONF = 0.6   # 자동 라벨링: 이 값 이상만 '정답'으로 신뢰

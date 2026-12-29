@@ -340,6 +340,31 @@ def job_status(jid):
             pass
     return JOBS.get(jid, {"error": "unknown job"})
 
+
+def start_job(target, *args, active=None, **state):
+    """한 번에 하나만 도는 백그라운드 작업을 시작한다. {"job": id} 또는 {"error": 사유}.
+
+    값 검사와 변환은 부르는 쪽에서 먼저 끝낸다. 잠근 뒤에 실패하면 잠금이 안 풀려서
+    서버를 다시 띄울 때까지 모든 작업이 '이미 실행 중' 으로 막힌다.
+    target(job_id, *args) 은 끝날 때 _BUSY["on"] = False 로 스스로 잠금을 푼다.
+    active={"kind":…, "session":…} 를 주면 화면을 새로 열어도 이어 보게 _ACTIVE 에 올린다.
+    """
+    with _LOCK:
+        if _BUSY["on"]:
+            return {"error": "이미 실행 중입니다. 끝난 뒤 다시 시도하세요."}
+        _BUSY["on"] = True
+    jid = uuid.uuid4().hex[:8]
+    try:
+        JOBS[jid] = {"stage": "start", "running": True, "error": None, **state}
+        if active:
+            _ACTIVE.update(job=jid, **active)
+        threading.Thread(target=target, args=(jid, *args), daemon=True).start()
+    except Exception as e:   # noqa: BLE001 - 여기서 실패하면 잠금을 풀 작업이 없다
+        _BUSY["on"] = False
+        logger.exception("작업 시작 실패")
+        return {"error": f"작업을 시작하지 못했습니다: {type(e).__name__}: {e}"}
+    return {"job": jid}
+
 # ==================== 멀티클래스 부품 라벨링 (장비별 위저드) ====================
 # 여러 부품 영상을 한 세션 폴더(results/parts/<세션>/)에 누적. 파일명=<영상>_<프레임>.
 # 부품 하나씩: 탭 → 라벨 생성(전파) → 다음 부품. 다 모으면 34클래스로 통합 학습.
