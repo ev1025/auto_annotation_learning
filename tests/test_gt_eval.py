@@ -93,21 +93,39 @@ class Files(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "v_00000.txt"):
             ge._load_gt(part)
 
+    def evaluate(self, parts, conf, cls, xyxy, iou=0.5):
+        """모델만 대역으로 바꾸고 채점을 끝까지 돌린다. 어느 이미지든 같은 검출을 준다."""
+        boxes = types.SimpleNamespace(conf=torch.tensor(conf), cls=torch.tensor(cls), xyxy=torch.tensor(xyxy))
+        self.predict = mock.Mock(return_value=[types.SimpleNamespace(boxes=boxes)])
+        model = types.SimpleNamespace(names=dict(enumerate(parts)), predict=self.predict)
+        ge.sa.JOBS["t"] = {}
+        with mock.patch.dict(sys.modules, ultralytics=types.SimpleNamespace(YOLO=lambda w: model)):
+            ge._run_eval("t", parts, iou, ge.REPORT_CONF)
+        job = ge.sa.JOBS.pop("t")
+        self.assertEqual("done", job["stage"], job)
+        return job
+
+    def test_map_and_verdict(self):
+        _env.make_run("260101_000000", served=True)
+        a, b = ge.GT_PARTS[:2]
+        make_gt(a, "v_00000", "0 0.25 0.5 0.2 0.4\n", size=(200, 100))       # (30, 30, 70, 70)
+        make_gt(b, "v_00000", "0 0.75 0.5 0.1 0.6\n", size=(200, 100))       # (140, 20, 160, 80)
+        # b 의 첫 검출은 a 자리라 FP, 둘째는 GT 와 IoU 800/1200
+        dets = ([0.9, 0.8, 0.7], [0.0, 1.0, 1.0],
+                [[30.0, 30.0, 70.0, 70.0], [30.0, 30.0, 70.0, 70.0], [140.0, 20.0, 160.0, 60.0]])
+        for iou, ap_b, pct, verdict in ((0.5, 0.5, 75.0, "pass"), (0.7, 0.0, 50.0, "fail")):
+            r = self.evaluate([a, b], *dets, iou=iou)["result"]
+            self.assertEqual({a: 1.0, b: ap_b}, {c["part"]: c["ap"] for c in r["classes"]})
+            self.assertEqual((pct, verdict), (r["map50_pct"], r["verdict"]))
+            self.predict.assert_called_once_with(source=mock.ANY, conf=ge.CURVE_CONF, imgsz=ge.EVAL_IMGSZ, verbose=False)
+
     def test_same_conf_detections_are_marked_one_by_one(self):
         part = ge.GT_PARTS[0]
         make_gt(part, "v_00000", "0 0.2 0.2 0.2 0.2\n")
+        _env.make_run("260101_000000", served=True)
         # 낮은 conf 를 맨 앞에 둔다. 검출은 conf 순서로 쌓이지 않으므로 정렬한 뒤 짝지어야 맞는다
-        boxes = types.SimpleNamespace(
-            conf=torch.tensor([0.4, 0.5, 0.5]), cls=torch.tensor([0.0, 0.0, 0.0]),
-            xyxy=torch.tensor([[40.0, 40.0, 50.0, 50.0], [10.0, 10.0, 30.0, 30.0], [60.0, 60.0, 80.0, 80.0]]))
-        model = types.SimpleNamespace(names={0: part},
-                                      predict=lambda **kw: [types.SimpleNamespace(boxes=boxes)])
-        weights = _env.make_run("260101_000000") / "model" / "best.pt"
-        ge.sa.JOBS["t"] = {}
-        with mock.patch.dict(sys.modules, ultralytics=types.SimpleNamespace(YOLO=lambda w: model)):
-            ge._run_eval("t", [part], 0.5, ge.REPORT_CONF, str(weights))
-        job = ge.sa.JOBS.pop("t")
-        self.assertEqual("done", job["stage"], job)
+        job = self.evaluate([part], [0.4, 0.5, 0.5], [0.0, 0.0, 0.0],
+                            [[40.0, 40.0, 50.0, 50.0], [10.0, 10.0, 30.0, 30.0], [60.0, 60.0, 80.0, 80.0]])
         c = job["result"]["classes"][0]
         self.assertEqual((1, 2, 0), (c["tp"], c["fp"], c["fn"]))
         out = ge.EVAL_ROOT / job["run"]

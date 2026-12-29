@@ -200,18 +200,8 @@ def frame_jpeg(stem, idx, w=None):
 
 
 # ==================== 모델 로딩 공용 ====================
-def _resolve_weights(weights=None):
-    """(가중치경로, 화면표시용 라벨). weights 가 없으면 현재 서비스 모델."""
-    if weights:
-        wp = Path(str(weights))
-        if not wp.exists():
-            return None, f"가중치가 없습니다: {weights}"
-        label = ""
-        try:   # run 폴더 규약(results/<시각>/model/best.pt)이면 그 run 의 라벨을 쓴다
-            label = (sa._run_meta(wp.parent.parent.name) or {}).get("label", "")
-        except Exception:   # noqa: BLE001 - 라벨은 표시용이라 없어도 채점은 된다
-            label = ""
-        return str(wp), (label or wp.name)
+def _resolve_weights():
+    """현재 서비스 모델의 (가중치경로, 화면표시용 라벨). 없으면 (None, 이유)."""
     m = sa.served_model()
     if not m:
         return None, "서비스 중인 모델이 없습니다. 먼저 모델을 적용하세요."
@@ -229,7 +219,7 @@ def _scan_runs():
 def _run_scan(job_id, stems, step, conf):
     j = sa.JOBS[job_id]
     try:
-        w, label = _resolve_weights(None)
+        w, label = _resolve_weights()
         if not w:
             raise RuntimeError(label)
         from ultralytics import YOLO
@@ -1116,10 +1106,10 @@ def _conf_str(cf):
     return "%.4f" % cf
 
 
-def _run_eval(job_id, parts, iou, report_conf, weights):
+def _run_eval(job_id, parts, iou, report_conf):
     j = sa.JOBS[job_id]
     try:
-        w, label = _resolve_weights(weights)
+        w, label = _resolve_weights()
         if not w:
             raise RuntimeError(label)
         from ultralytics import YOLO
@@ -1266,7 +1256,7 @@ def _run_eval(job_id, parts, iou, report_conf, weights):
         _free()
 
 
-def start_eval(parts=None, iou=0.5, report_conf=REPORT_CONF, weights=None):
+def start_eval(parts=None, iou=0.5, report_conf=REPORT_CONF):
     parts = gt_eval_parts(parts)      # 지정 없으면 시험 대상 5종만
     parts = [p for p in (_safe_name(x) for x in (parts or GT_PARTS)) if p]
     if not parts:
@@ -1278,7 +1268,7 @@ def start_eval(parts=None, iou=0.5, report_conf=REPORT_CONF, weights=None):
         return {"error": "iou / report_conf 가 숫자가 아닙니다."}
     if not 0 < iou < 1 or not 0 < report_conf < 1:
         return {"error": "iou · report_conf 는 0 과 1 사이여야 합니다."}
-    return sa.start_job(_run_eval, parts, iou, report_conf, weights, stage="eval",
+    return sa.start_job(_run_eval, parts, iou, report_conf, stage="eval",
                         done=0, total=0, note="준비 중", log=[])
 
 
@@ -1557,7 +1547,7 @@ def _run_collect(job_id, step):
         stems = [v["stem"] for v in list_videos().get("videos", [])]
         if not stems:
             raise RuntimeError("평가영상이 없습니다: " + str(GT_VIDEO_DIR))
-        w, label = _resolve_weights(None)
+        w, label = _resolve_weights()
         if not w:
             raise RuntimeError(label)
         from ultralytics import YOLO

@@ -27,7 +27,7 @@ class StartJobs(unittest.TestCase):
         (lambda: ge.start_propagate("p", "v1", "3", (.5, .5, .1, .1), 4), "_run_propagate",
          ("v1", 3, [.5, .5, .1, .1], 4),
          {"stage": "propagate", "done": 0, "total": 8, "note": "준비 중", "part": "p"}, None),
-        (lambda: ge.start_eval(), "_run_eval", (ge.GT_PARTS, 0.5, ge.REPORT_CONF, None),
+        (lambda: ge.start_eval(), "_run_eval", (ge.GT_PARTS, 0.5, ge.REPORT_CONF),
          {"stage": "eval", "done": 0, "total": 0, "note": "준비 중", "log": []}, None),
         (lambda: ge.start_collect("9"), "_run_collect", (9,),
          {"stage": "start"}, {"kind": "gt_collect", "session": "gt"}),
