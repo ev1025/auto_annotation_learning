@@ -6,13 +6,14 @@ dist 가 없으면 API 전용으로 뜬다(토르 납품본). 라우트는 어�
 
 실행:
   cd frontend && npm install && npm run build            # 프론트 변경 시 1회
-  XR_DB_READS=1 python backend/autolearning/dashboard_api.py   # http://127.0.0.1:7862
+  python backend/autolearning/dashboard_api.py   # http://127.0.0.1:7862
 """
 import json
 import mimetypes
 import os
 import re
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -69,6 +70,15 @@ def _read(fn_name, *args):
         print(f"[DB] {fn_name} 실패: {msg}", flush=True)
         return JSONResponse(status_code=503,
                             content={"error": "db_unavailable", "detail": msg[:200], "at": fn_name})
+
+
+def _jpeg(b, missing, cache=None):
+    """JPEG 바이트 응답. 없으면 404, _gt 가 잡은 예외(dict)면 200 + 본문 error."""
+    if isinstance(b, dict):
+        return JSONResponse(b, status_code=200)
+    if b is None:
+        return JSONResponse({"error": missing}, status_code=404)
+    return Response(content=b, media_type="image/jpeg", headers={"Cache-Control": cache} if cache else None)
 
 
 @app.get("/api/db/status")
@@ -143,18 +153,18 @@ def api_part_delete(pid: int):
 
 
 @app.post("/api/parts/{pid}/video")
-async def api_part_video(pid: int, file: UploadFile = File(...)):
+def api_part_video(pid: int, file: UploadFile = File(...)):
     """영상 업로드 → 저장 후 프레임 사전 추출을 백그라운드로 시작(job 반환)."""
     if not reg:
         return _need_reg()
-    return reg.upload_video(pid, file.filename, await file.read())
+    return reg.upload_video(pid, file.filename, file.file.read())
 
 
 @app.post("/api/parts/{pid}/model3d")
-async def api_part_model3d(pid: int, file: UploadFile = File(...)):
+def api_part_model3d(pid: int, file: UploadFile = File(...)):
     if not reg:
         return _need_reg()
-    return reg.upload_model3d(pid, file.filename, await file.read())
+    return reg.upload_model3d(pid, file.filename, file.file.read())
 
 
 @app.get("/api/parts/job")
@@ -193,6 +203,8 @@ def api_part_video_file(pid: int, stem: str, request: Request):
         return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
     start = int(m.group(1)) if m.group(1) else 0
     end = int(m.group(2)) if m.group(2) else min(start + 4 * 1024 * 1024 - 1, size - 1)   # 4MB 청크
+    if m.group(2) and not m.group(1):      # bytes=-N 은 0 ~ N 이 아니라 마지막 N바이트
+        start, end = max(size - int(m.group(2)), 0), size - 1
     end = min(end, size - 1)
     if start > end:
         return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
@@ -258,10 +270,7 @@ def api_autolabel_folders():
 
 @app.get("/api/autolabel/frame")
 def api_autolabel_frame(src: str, idx: int, w: int = 960):
-    b = autolabel.frame_jpeg(src, idx, w)
-    if b is None:
-        return JSONResponse({"error": "frame not found"}, status_code=404)
-    return Response(content=b, media_type="image/jpeg")
+    return _jpeg(autolabel.frame_jpeg(src, idx, w), "frame not found")
 
 
 ### ---- 추론 중계(/api/detect) ----
@@ -274,18 +283,20 @@ YOLO_URL = os.environ.get("YOLO_SERVER_URL", "http://127.0.0.1:9412").rstrip("/"
 # ===== 임시 기능: 배경(오검) 자동 수집 — 배경 학습이 끝나면 이 블록과 recog.html 토글을 지운다 =====
 # 부품이 없는 곳을 돌아다니며 켜 두면, 검출이 뜬 프레임 = 오검이므로 그대로 모은다.
 # 사람이 따로 판정할 필요가 없다(그 자리에 부품이 없다는 사실이 정답이다).
-NEG_DIR = config.DATA_DIR / "bell412" / "_negatives" / "images"
+NEG_DIR = config.PARTS_ROOT / "_negatives" / "images"
 NEG_MIN_GAP = 1.5      # 초. 3fps 로 같은 자리를 계속 찍으면 같은 그림만 쌓인다
 _neg_last = {"t": 0.0}
+_neg_lock = threading.Lock()
 
 
 def _save_negative(raw: bytes, dets: list) -> int:
     """오검 프레임 저장. 반환값 = 지금까지 모인 장수(화면 카운터용)."""
     import time
     now = time.time()
-    if now - _neg_last["t"] < NEG_MIN_GAP:
-        return len(list(NEG_DIR.glob("*.jpg")))
-    _neg_last["t"] = now
+    with _neg_lock:        # 동시에 온 요청이 같은 옛 시각을 보고 둘 다 저장하지 않게 한다
+        if now - _neg_last["t"] < NEG_MIN_GAP:
+            return len(list(NEG_DIR.glob("*.jpg")))
+        _neg_last["t"] = now
     NEG_DIR.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%y%m%d_%H%M%S_") + f"{int(now * 1000) % 1000:03d}"
     (NEG_DIR / f"bg_{stamp}.jpg").write_bytes(raw)
@@ -314,9 +325,10 @@ def _detect_url(target):
 
 
 @app.post("/api/detect")
-async def api_detect(image: UploadFile = File(...), camera_id: str = Form("PHONE"),
-                     collect: str = Form(""), target: str = Form("ours")):
-    raw = await image.read()
+def api_detect(image: UploadFile = File(...), camera_id: str = Form("PHONE"),
+               collect: str = Form(""), target: str = Form("ours")):
+    # async 로 두면 추론을 기다리는 동안 대시보드의 다른 요청이 모두 멈춘다
+    raw = image.file.read()
     if not raw:
         return JSONResponse(status_code=400, content={"error": "invalid_image"})
     try:
@@ -450,10 +462,7 @@ def api_sam2_labeled_parts():
 
 @app.get("/api/sam2/train_frame")
 def api_sam2_train_frame(session: str, name: str, w: int = 360, part: str = None):
-    b = sa.train_frame_jpeg(session, name, w, part)
-    if b is None:
-        return JSONResponse({"error": "not found"}, status_code=404)
-    return Response(content=b, media_type="image/jpeg")
+    return _jpeg(sa.train_frame_jpeg(session, name, w, part), "not found")
 
 
 @app.post("/api/sam2/delete_train_frame")
@@ -548,13 +557,7 @@ def api_gt_prepare(stem: str, step: int = 15):
 
 @app.get("/api/gt/frame")
 def api_gt_frame(stem: str, idx: int, w: int = 0):
-    b = _gt(ge.frame_jpeg, stem, idx, w)
-    if isinstance(b, dict):          # 래퍼가 잡은 예외
-        return JSONResponse(b, status_code=200)
-    if b is None:
-        return JSONResponse({"error": "frame not found"}, status_code=404)
-    return Response(content=b, media_type="image/jpeg",
-                    headers={"Cache-Control": "public, max-age=3600"})
+    return _jpeg(_gt(ge.frame_jpeg, stem, idx, w), "frame not found", "public, max-age=3600")
 
 
 @app.post("/api/gt/scan")
@@ -600,20 +603,21 @@ def api_gt_propagate(payload: dict = Body(...)):
 
 @app.post("/api/gt/eval")
 def api_gt_eval(payload: dict = Body(...)):
+    # weights 는 받지 않는다. .pt 는 pickle 이라 요청이 고른 경로를 열면 코드 실행으로 이어진다
     return _gt(ge.start_eval, payload.get("parts"), payload.get("iou", 0.5),
-               payload.get("report_conf", ge.REPORT_CONF), payload.get("weights"))
+               payload.get("report_conf", ge.REPORT_CONF))
 
 
 # ---- 시나리오1 GT 만들기(일회용 화면) ----
 # 영상 선택·임계값 조절을 두지 않는다. 심사 기준(conf 0.70)으로만 5종 x 10컷을 모은다.
 @app.post("/api/gt/collect")
 def api_gt_collect(payload: dict = Body(default={})):
-    return ge.start_collect(int((payload or {}).get("step", 15)))
+    return _gt(lambda: ge.start_collect(int((payload or {}).get("step", 15))))
 
 
 @app.get("/api/gt/collect/result")
 def api_gt_collect_result(run: str = None):
-    return ge.collect_result(run)
+    return _gt(ge.collect_result, run)
 
 
 @app.get("/api/gt/label")
@@ -654,7 +658,7 @@ def api_gt_export(payload: dict = Body(default=None)):
 @app.post("/api/gt/select")
 def api_gt_select(payload: dict = Body(...)):
     """부품별로 사람이 고른 프레임 목록 저장. 화면이 그 부품의 전체 목록을 보내온다."""
-    return ge.set_select(payload.get("run"), payload.get("part"), payload.get("keys") or [])
+    return _gt(ge.set_select, payload.get("run"), payload.get("part"), payload.get("keys") or [])
 
 
 @app.post("/api/gt/tap")
@@ -700,39 +704,22 @@ def api_gt_train_inputs(parts: str = None, k: int = 4):
 
 
 @app.get("/api/gt/train_image")
-def api_gt_train_image(part: str = None, name: str = None, w: int = 420, box: int = 1):
+def api_gt_train_image(part: str = None, name: str = None, w: int = 420, box: int = 1,
+                       crop: int = 1):
     """학습 라벨 데이터 한 장(오토러닝이 만든 박스 포함)."""
-    b = _gt(ge.train_image, part, name, w, box)
-    if isinstance(b, dict):
-        return JSONResponse(b, status_code=200)
-    if b is None:
-        return JSONResponse({"error": "train frame not found"}, status_code=404)
-    return Response(content=b, media_type="image/jpeg",
-                    headers={"Cache-Control": "no-store"})
+    return _jpeg(_gt(ge.train_image, part, name, w, box, crop), "train frame not found", "no-store")
 
 
 @app.get("/api/gt/image")
 def api_gt_image(part: str = None, name: str = None, w: int = 420, box: int = 0):
     """채점 입력 프레임 한 장. box=1 이면 정답 박스도 그린다(기본 원본)."""
-    b = _gt(ge.gt_image, part, name, w, box)
-    if isinstance(b, dict):
-        return JSONResponse(b, status_code=200)
-    if b is None:
-        return JSONResponse({"error": "image not found"}, status_code=404)
-    return Response(content=b, media_type="image/jpeg",
-                    headers={"Cache-Control": "no-store"})
+    return _jpeg(_gt(ge.gt_image, part, name, w, box), "image not found", "no-store")
 
 
 @app.get("/api/gt/eval/frame")
 def api_gt_eval_frame(run: str = None, part: str = None, name: str = None, w: int = 900):
     """GT 와 검출을 겹쳐 그린 프레임 이미지."""
-    b = _gt(ge.eval_frame, run, part, name, w)
-    if isinstance(b, dict):
-        return JSONResponse(b, status_code=200)
-    if b is None:
-        return JSONResponse({"error": "frame not found"}, status_code=404)
-    return Response(content=b, media_type="image/jpeg",
-                    headers={"Cache-Control": "no-store"})
+    return _jpeg(_gt(ge.eval_frame, run, part, name, w), "frame not found", "no-store")
 
 
 @app.get("/api/gt/eval/result")
