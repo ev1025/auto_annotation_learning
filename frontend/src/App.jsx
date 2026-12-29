@@ -173,7 +173,8 @@ function AutoLabelView({ onPrep, active }) {
     for (const { pf, v } of todo) {
       onPrep?.({ done, total: todo.length, name: v.name })
       const k = v.key || `${pf.folder}/${v.name}`
-      try { const d = await fetch(`/api/autolabel/prepare?src=${encodeURIComponent(k)}`).then(r => r.json()); markReady(v.name, d.count || 0) } catch { /* skip */ }
+      const d = await api(`/api/autolabel/prepare?src=${encodeURIComponent(k)}`)
+      if (!d.error) markReady(v.name, d.count || 0)      // 못 자른 영상은 고를 때 다시 자르고, 또 실패하면 알린다
       done += 1
     }
     onPrep?.(null)
