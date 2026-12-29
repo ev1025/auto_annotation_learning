@@ -268,5 +268,39 @@ class UploadVideo(Base):
         self.assertEqual([], list((ROOT / "gear" / "videos").iterdir()))
 
 
+class ExtractWorker(Base):
+    def test_video_is_listed_even_if_cutting_fails(self):     # 목록에 없으면 지우지도, 다시 자르지도 못한다
+        pid = self.part("gear")["id"]
+        with mock.patch.object(reg.autolabel, "_extract", side_effect=OSError("disk full")), \
+                mock.patch.object(threading.Thread, "start", lambda t: t.run()):
+            job = reg.job_status(reg.upload_video(pid, "a.mp4", b"x")["job"])
+        self.assertEqual(("error", False, "OSError: disk full"), (job["stage"], job["running"], job["error"]))
+        self.assertEqual([("gear1", 0)], [(v["stem"], v["frames"]) for v in reg.list_part_videos(pid)["videos"]])
+        self.assertTrue(reg.delete_part_video(pid, "gear1")["ok"])
+
+    def test_unreadable_video_is_an_error(self):              # '프레임 0장 추출' 성공이나 '0장으로 준비됨' 이면 까닭을 알 수 없다
+        pid = self.part("gear")["id"]
+        with mock.patch.object(threading.Thread, "start", lambda t: t.run()):
+            job = reg.job_status(reg.upload_video(pid, "a.avi", b"broken")["job"])
+        self.assertEqual(("error", False), (job["stage"], job["running"]))
+        self.assertEqual({"name": "gear/gear1", "count": 0, "error": job["error"]}, reg.autolabel.prepare("gear/gear1"))
+
+    def test_rename_before_cutting_leaves_nothing_behind(self):    # 옛 이름의 빈 폴더가 남으면 그 이름을 다시 못 쓴다
+        pid, sync, renames = self.part("gear")["id"], reg.dbsync.sync_part, [{"name": "cog"}]
+
+        def rename_meanwhile(part):                           # 올린 영상을 DB 에 올리는 사이 다른 화면이 이름을 바꾼다
+            r = sync(part)
+            while renames:
+                self.assertTrue(reg.update_part(pid, **renames.pop())["ok"])
+            return r
+
+        with mock.patch.object(reg.dbsync, "sync_part", rename_meanwhile), \
+                mock.patch.object(threading.Thread, "start", lambda t: t.run()):
+            job = reg.job_status(reg.upload_video(pid, "a.mp4", b"x")["job"])
+        self.assertEqual("error", job["stage"])
+        self.assertFalse((LABELS / "gear").exists())
+        self.assertTrue(reg.update_part(pid, name="gear")["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

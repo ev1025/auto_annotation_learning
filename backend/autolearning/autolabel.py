@@ -164,6 +164,8 @@ def _extract(vp, dest, on_progress=None):
     with _CUT_LOCK:
         if _cached_frames(dest):          # 락 안에서 재확인(중복 컷 방지)
             return _cached_frames(dest)
+        if not vp.exists():               # 기다리는 사이 지웠거나 부품 이름을 바꿨다. 옛 자리에 폴더를 만들면 그 이름을 다시 못 쓴다
+            return []
         tmp = dest.with_name(dest.name + ".part")
         shutil.rmtree(tmp, ignore_errors=True)        # 자르다 끊겼으면 남아 있다
         tmp.mkdir(parents=True)
@@ -180,6 +182,8 @@ def _extract(vp, dest, on_progress=None):
                 break
             if i % stride == 0:
                 if not cv2.imwrite(str(tmp / f"{out:05d}.jpg"), fr):
+                    cap.release()                              # 안 닫으면 윈도우에서 이 영상을 못 지운다
+                    shutil.rmtree(tmp, ignore_errors=True)     # 디스크가 찬 것이면 자리를 돌려준다
                     raise OSError(f"프레임을 저장하지 못했습니다: {tmp.name}/{out:05d}.jpg")
                 out += 1
                 if on_progress and out % 10 == 0:
@@ -232,9 +236,13 @@ def list_folders():
                     "videos": [_source_info(vp) for vp in sorted(groups[rel])]})
     return out
 
+UNREADABLE = "영상을 읽지 못했습니다. 파일이 깨졌거나 지원하지 않는 형식인지, 그사이 부품 이름을 바꾸거나 영상을 지우지 않았는지 확인하세요."
+
 def prepare(src):
-    """소스 프레임을 컷(없으면 생성)하고 프레임 수 반환. 소스 선택 시 호출."""
+    """소스 프레임을 컷(없으면 생성)하고 프레임 수 반환. 소스 선택 시 호출. 한 장도 없으면 error 를 준다."""
     fs = _frames(src)
+    if not fs:
+        return {"name": src, "count": 0, "error": UNREADABLE}
     return {"name": src, "count": len(fs), "ready": True}
 
 def load_img(p):

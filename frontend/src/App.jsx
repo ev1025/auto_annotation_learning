@@ -160,7 +160,8 @@ function AutoLabelView({ onPrep, active }) {
     const d = await api(`/api/autolabel/prepare?src=${encodeURIComponent(key || name)}`)
     setPreparing(false)
     if (srcRef.current === name) setCount(d.count || 0)   // 자르는 사이 다른 영상으로 옮겼으면 그 영상의 프레임 수를 덮지 않는다
-    if (!d.error) markReady(name, d.count || 0)   // 실패를 준비됨(0장)으로 적으면 다시 골라도 안 자른다
+    if (d.error) setAlertMsg(m => m || `${name} 의 프레임을 자르지 못했습니다: ${d.error}`)
+    else markReady(name, d.count || 0)   // 실패를 준비됨(0장)으로 적으면 다시 골라도 안 자른다
   }
   const prepareAll = async (pfs) => {   // 그룹 전체 프레임 미리 컷(탭 전에 자동, 백그라운드)
     // 아직 안 잘린 영상만 센다(이미 캐시된 것은 건너뛰므로 진행률에 넣으면 안 됨)
@@ -1612,9 +1613,10 @@ async function uploadVideos(pid, files, onProgress = () => {}, onFile = () => {}
     let done = null
     for (let k = 0; k < 900; k++) {                       // 최대 15분(긴 영상 대비)
       const s = await fetch(`/api/parts/job?job=${v.job}`).then(x => x.json()).catch(() => null)
-      if (!s) break
-      onFile(f.name, { stage: s.stage, count: s.count || 0, total: s.total || 0 })
-      if (s.error || !s.running) { done = s; break }     // 실패도 결과다. 빼면 '추출 진행 중' 으로 보인다
+      if (s) {                                            // 한 번 끊긴 것은 다음 차례에 다시 묻는다
+        onFile(f.name, { stage: s.stage, count: s.count || 0, total: s.total || 0 })
+        if (s.error || !s.running) { done = s; break }    // 실패도 결과다. 빼면 0장 성공으로 보인다
+      }
       await new Promise(res => setTimeout(res, 700))
     }
     onFile(f.name, { stage: 'done', count: done?.count || 0, total: done?.count || 0 })

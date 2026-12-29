@@ -39,6 +39,8 @@ class Frames(unittest.TestCase):
 
     def cut(self, at=None, hook=None):
         """5프레임짜리 영상 대역을 자른다. at 번째 프레임을 읽기 직전에 hook 을 부른다."""
+        self.closed = closed = []
+
         class Cap:
             i = -1
 
@@ -52,7 +54,7 @@ class Frames(unittest.TestCase):
                 return self.i < 5, np.full((8, 8, 3), self.i, np.uint8)
 
             def release(self):
-                pass
+                closed.append(self)
 
         with mock.patch.object(autolabel.cv2, "VideoCapture", lambda _path: Cap()):
             return autolabel._extract(self.vp, self.dest)
@@ -77,6 +79,7 @@ class Frames(unittest.TestCase):
                 self.assertRaises(OSError):              # 디스크가 차면 imwrite 는 예외 없이 False 를 준다
             self.cut()
         self.assertFalse(autolabel._source_info(self.vp)["ready"])
+        self.assertEqual((["v1"], 1), (self.left(), len(self.closed)))      # 안 닫으면 윈도우에서 그 영상을 못 지운다
 
     def test_frames_of_a_deleted_video_are_dropped(self):
         self.assertEqual([], self.cut(3, self.vp.unlink))
