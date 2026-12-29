@@ -147,20 +147,26 @@ def sync_part_dir(s, pdir: Path, stats: dict) -> None:
             taps_by_frame = shots.get(v.stem, {}) if isinstance(shots, dict) else {}
             lbl_dir = AUTOLABELS / pdir.name / "labels"
             box_dir = AUTOLABELS / pdir.name / "boxs"
+            # 점 하나, 프레임 하나를 고칠 때마다 도는 함수다. 프레임마다 묻고 경로를 풀면 1,000장에 1초가 넘는다
+            rows = {fr.frame_number: fr for fr in s.query(PartFrame).filter_by(video_id=video.id)}
+            anns = {a.frame_id: a for a in s.query(Sam2Annotation).join(PartFrame).filter_by(video_id=video.id)}
+            img_rel, lbl_rel, box_rel = rel(img_dir), rel(lbl_dir), rel(box_dir)
 
             for f in frames:
                 try:
                     no = int(f.stem)                     # 00000.jpg -> 0
                 except ValueError:
                     continue
-                fr = s.query(PartFrame).filter_by(video_id=video.id, frame_number=no).first()
+                fr = rows.get(no)
                 if not fr:
-                    fr = PartFrame(video_id=video.id, frame_number=no, image_path=rel(f))
+                    fr = rows[no] = PartFrame(video_id=video.id, frame_number=no, image_path=f"{img_rel}/{f.name}")
                     s.add(fr)
+                    s.flush()                            # 아래에서 fr.id 를 쓴다
+                    # 외래 키를 켜지 않은 SQLite 는 지운 프레임의 라벨 행이 남아, 같은 번호를 받은 새 프레임에 붙는다
+                    anns[fr.id] = s.query(Sam2Annotation).filter_by(frame_id=fr.id).first()
                     stats["frames_new"] += 1
                 else:
-                    fr.image_path = rel(f)
-                s.flush()
+                    fr.image_path = f"{img_rel}/{f.name}"
                 stats["frames"] += 1
 
                 raw_taps = taps_by_frame.get(str(no))
@@ -169,25 +175,24 @@ def sync_part_dir(s, pdir: Path, stats: dict) -> None:
                 lbl = lbl_dir / f"{v.stem}_{no:05d}.txt"
                 box_prev = box_dir / f"{v.stem}_{no:05d}.jpg"
                 boxes = parse_label_txt(lbl) if lbl.exists() else None
+                ann = anns.get(fr.id)
                 if not taps and not boxes:
                     # 라벨도 탭도 없다. 예전에 있었다가 지워진 경우 행이 남아 DB 가 디스크보다 많아진다
                     # (재탭으로 라벨을 다시 만들면 파일만 지워지므로). 그래서 여기서 지운다.
-                    old_ann = s.query(Sam2Annotation).filter_by(frame_id=fr.id).first()
-                    if old_ann:
-                        s.delete(old_ann)
+                    if ann:
+                        s.delete(anns.pop(fr.id))
                         stats["ann_gone"] = stats.get("ann_gone", 0) + 1
                     continue
 
-                ann = s.query(Sam2Annotation).filter_by(frame_id=fr.id).first()
                 if not ann:
-                    ann = Sam2Annotation(frame_id=fr.id)
+                    ann = anns[fr.id] = Sam2Annotation(frame_id=fr.id)
                     s.add(ann)
                     stats["ann_new"] += 1
                 ann.tap_points = taps
                 ann.boxes = boxes
                 ann.is_reference = bool(taps)
-                ann.label_path = rel(lbl) if lbl.exists() else None
-                ann.box_preview_path = rel(box_prev) if box_prev.exists() else None
+                ann.label_path = f"{lbl_rel}/{lbl.name}" if lbl.exists() else None
+                ann.box_preview_path = f"{box_rel}/{box_prev.name}" if box_prev.exists() else None
                 stats["ann"] += 1
                 if taps:
                     stats["ann_ref"] += 1
@@ -199,11 +204,10 @@ def sync_part_dir(s, pdir: Path, stats: dict) -> None:
                     keep_nos.add(int(f.stem))
                 except ValueError:
                     pass
-            gone = s.query(PartFrame).filter(PartFrame.video_id == video.id,
-                                             PartFrame.frame_number.notin_(keep_nos or {-1})).all()
-            for fr in gone:
-                s.delete(fr)          # sam2_annotations 는 CASCADE
-                stats["frames_del"] += 1
+            for no, fr in rows.items():
+                if no not in keep_nos:
+                    s.delete(fr)      # sam2_annotations 는 CASCADE
+                    stats["frames_del"] += 1
 
         # 파일에서 사라진 영상 행 정리(영상 삭제 시). 이게 없으면 목록에 유령 영상이 남는다.
         keep_stems = {v.stem for v in vids}

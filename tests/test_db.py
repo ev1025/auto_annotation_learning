@@ -11,6 +11,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
+from sqlalchemy import event
 from sqlalchemy.engine import make_url
 
 import _env
@@ -60,6 +61,40 @@ class SyncPart(unittest.TestCase):
                 self.assertEqual(want, reads.load_shots())
                 self.assertEqual(2, reads.counts()["parts"])     # 다른 부품의 결과를 제 것으로 알면 빠진다
                 self.assertLess(len(runs), 6)            # 기다리던 것끼리는 한 번으로 끝낸다
+
+    def test_resync_follows_the_files_without_asking_per_frame(self):     # 점 하나, 프레임 하나를 고칠 때마다 도는 일이다
+        _env.make_part("gear", frames=30)
+        m.sync_part("gear")
+        root, asked = _env.config.AUTOLABELS / "gear", []
+        (root / "images" / "v1" / "00029.jpg").unlink()
+        (root / "labels" / "v1_00028.txt").unlink()
+        (root / "shots.json").write_text(json.dumps({"v1": {"28": [[0.5, 0.5, 1]]}}), encoding="utf-8")
+        (root / "labels" / "v1_00027.txt").unlink()
+
+        def ask(*a):
+            asked.append(a[2])
+
+        event.listen(session.engine, "before_cursor_execute", ask)
+        try:
+            m.sync_part("gear")
+        finally:
+            event.remove(session.engine, "before_cursor_execute", ask)
+        n = reads.counts()
+        self.assertEqual((29, 28), (n["part_frames"], n["sam2_annotations"]))
+        self.assertEqual({"v1": {"28": [[0.5, 0.5, 1]]}}, reads.load_shots())
+        self.assertLess(len(asked), 15, asked)
+
+    def test_label_rows_left_by_deleted_frames_do_not_join_new_ones(self):     # 외래 키를 켜지 않은 SQLite 로 쓸 때
+        _env.make_part("gear")
+        m.sync_part("gear")
+        with session.engine.connect() as c:
+            c.exec_driver_sql("PRAGMA foreign_keys=OFF")
+            c.exec_driver_sql("DELETE FROM part_frames")             # 라벨 행은 남고 프레임 번호는 다시 쓰인다
+            c.commit()
+            c.exec_driver_sql("PRAGMA foreign_keys=ON")
+        (_env.config.AUTOLABELS / "gear" / "labels" / "v1_00000.txt").unlink()
+        self.assertTrue(m.sync_part("gear"))
+        self.assertEqual(2, reads.counts()["sam2_annotations"])
 
     def test_models_and_engine_exist_once(self):
         self.assertIs(reads.Part, m.Part)
