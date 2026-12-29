@@ -23,15 +23,16 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # backend (db 패키지)
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 import config  # noqa: E402
-from models import Base, Category, Part, PartFrame, PartVideo, Sam2Annotation, TrainRun  # noqa: E402
-from session import SessionLocal, engine, rel  # noqa: E402
+# 대시보드와 같은 이름(db.*)으로 불러야 ORM 클래스와 엔진이 한 벌만 생긴다
+from db.models import Base, Category, Part, PartFrame, PartVideo, Sam2Annotation, TrainRun  # noqa: E402
+from db.session import SessionLocal, engine, rel  # noqa: E402
 
-AUTOLABELS = config.BASE_DIR / "results" / "autolabels"
-PARTS_ROOT = config.DATA_DIR / "bell412"
+AUTOLABELS = config.AUTOLABELS
+PARTS_ROOT = config.PARTS_ROOT
 RESULTS = config.BASE_DIR / "results"
 DEFAULT_CATEGORIES = ["공구", "계측기", "전장 부품", "기타"]   # UI 기본값과 동일
 
@@ -104,7 +105,7 @@ def sync_part_dir(s, pdir: Path, stats: dict) -> None:
     vdir = pdir / "videos"
     if not vdir.exists():
         return
-    vids = sorted(v for v in vdir.iterdir() if v.suffix.lower() in {".mp4", ".mov", ".avi", ".mkv"})
+    vids = sorted(v for v in vdir.iterdir() if v.suffix.lower() in config.VIDEO_EXT)
     part = s.query(Part).filter_by(name=pdir.name).first()
     if vids or part:                  # 마지막 영상을 지운 부품도 아래 정리까지 가야 유령 영상 행이 안 남는다
         if not part:
@@ -222,7 +223,7 @@ def migrate_runs(s, stats: dict) -> None:
         except Exception:
             served_id = None
 
-    for d in sorted(p for p in RESULTS.iterdir() if p.is_dir() and p.name != "autolabels"):
+    for d in sorted(p for p in RESULTS.iterdir() if p.is_dir() and p != AUTOLABELS):
         mj = d / "meta.json"
         if not mj.exists():
             continue

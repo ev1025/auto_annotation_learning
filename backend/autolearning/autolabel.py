@@ -1,48 +1,29 @@
 # -*- coding: utf-8 -*-
-"""scripts/verify/autolabel.py - 대시보드용 '포인트 참조 오토라벨' 백엔드 로직.
+"""autolabel.py - 등록 영상 찾기와 프레임 저장소(컷 · 목록 · 화면용 JPEG).
 
-브라우저에서 프레임을 넘겨보며 부품을 클릭(참조점)하면, 그 참조로 영상 전체 프레임에
-자동으로 라벨을 붙인다(방법 7 = SAM 후보 + DINOv2 유사도 매칭). 좌표를 코드에 박던 걸
-사용자 클릭으로 대체 = 실제 배포의 '화면 탭'과 동일.
-
-무거운 라벨 생성은 백그라운드 스레드로 돌리고 진행률을 폴링으로 노출한다.
-SAM/DINOv2 는 한 번만 로드해 캐시. GPU 는 학습과 공유하므로 동시에 돌면 OOM 가능 → 예외 보고.
+data/ 아래 영상을 찾아 프레임으로 잘라 두고, 그 프레임을 라벨 생성 · 학습 · 화면이 함께 쓴다.
+라벨 생성과 학습은 sam2_autolabel.py 가 한다. 여기서는 GPU 를 쓰지 않는다.
 """
-import base64
-import os
 import sys
 import threading
 import time
-import uuid
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))  # 공용 config·experiments
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))  # 공용 config
 import cv2
-import numpy as np
-import torch
 
 import config
-from experiments.point_ref_lib import (load_img, embed, candidates, nms, write_label,
-                                             REF_TAU, SAM_CKPT)
-
-DEV = "cuda" if torch.cuda.is_available() else "cpu"
 
 # 참조 소스 = data/ 하위 어디든(주제별 폴더 예: bell412/gearbox/videos/)의 영상. 새 영상 넣으면 자동 컷.
-RESULTS = config.BASE_DIR / "results"
 # results/<트리>/<부품>/{images/<stem>/, labels, boxs} (영속 = 라벨됨)
 # 트리 이름을 환경변수로 고를 수 있게 둔다. 밝기보정(톤매핑) 프레임으로 학습할 때
 # results/autolabels_tm 을 쓰기 때문이다. 예전에는 폴더를 서로 바꿔치기해 돌렸는데
 # 그 방식은 어느 트리가 최신인지 흐려져 autolabels_tm 라벨이 낡은 채 남았다.
-AUTOLABEL_TREE = os.environ.get("XR_AUTOLABELS", "autolabels")
-AUTOLABELS = RESULTS / AUTOLABEL_TREE
-VIDEO_EXT = {".mp4", ".avi", ".mov", ".mkv"}
+AUTOLABELS = config.AUTOLABELS
+VIDEO_EXT = config.VIDEO_EXT
 TARGET_FRAMES = 200                       # 영상당 목표 프레임 수(서브샘플, 과다·과부하 방지)
 
-_MODELS = {}          # SAM/DINO 캐시
-_LOCK = threading.Lock()
 _CUT_LOCK = threading.Lock()   # 프레임 컷 동시 실행 방지
-JOBS = {}             # job_id -> 진행상태 dict
-_BUSY = {"on": False}  # GPU 라벨생성 동시 1건만
 
 _VIDX = {"t": 0.0, "vids": None}   # _videos() 결과 짧은 TTL 캐시(프레임 요청마다 rglob 반복 방지)
 
@@ -239,11 +220,13 @@ def prepare(src):
     fs = _frames(src)
     return {"name": src, "count": len(fs), "ready": True}
 
-def _b64(img, w=None, q=80):
-    if w and img.shape[1] > w:
-        img = cv2.resize(img, (w, int(img.shape[0] * w / img.shape[1])))
-    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, q])
-    return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode()
+def load_img(p):
+    """이미지를 읽고 가로 1024 이하로 축소."""
+    im = cv2.imread(str(p))
+    h, w = im.shape[:2]
+    if w > 1024:
+        im = cv2.resize(im, (1024, int(h * 1024 / w)))
+    return im
 
 def frame_jpeg(src, idx, w=960):
     """프레임 한 장을 JPEG 바이트로 (뷰어 표시용, 다운스케일)."""
@@ -251,7 +234,7 @@ def frame_jpeg(src, idx, w=960):
     fs = _frames(src)
     if not fs or idx < 0 or idx >= len(fs):
         return None
-    im = load_img(fs[idx])          # 비ASCII 경로 안전 로더(내부 cv2.imread) — load_img는 exp에서 처리
+    im = load_img(fs[idx])
     if im is None:
         return None
     if im.shape[1] > w:

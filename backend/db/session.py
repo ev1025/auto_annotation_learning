@@ -9,10 +9,11 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
-from sqlalchemy import create_engine
+from sqlalchemy import URL, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 # scripts/config.py 재사용(BASE_DIR 등 경로 단일 소스)
@@ -32,7 +33,9 @@ def _load_env_file(path: Path) -> dict[str, str]:
         if not line or line.startswith("#") or "=" not in line:
             continue
         k, v = line.split("=", 1)
-        out[k.strip()] = v.split("#")[0].strip()   # 값 뒤 주석 제거
+        # 값 뒤 주석 제거. 비밀번호에 # 이 들어갈 수 있어 공백 뒤의 # 만 주석으로 보고, 따옴표 안은 그대로 둔다
+        quoted = re.fullmatch(r"""\s*(["'])(.*?)\1(\s+#.*)?""", v)
+        out[k.strip()] = quoted[2] if quoted else re.split(r"\s#", v, maxsplit=1)[0].strip()
     return out
 
 
@@ -52,7 +55,8 @@ def _build_url() -> str:
     host = env.get("XR_DB_HOST", "localhost")
     port = env.get("XR_DB_PORT", "5432")
     name = env.get("XR_DB_NAME", "xr_autolearning")
-    return f"postgresql+psycopg://{user}:{pw}@{host}:{port}/{name}"
+    # 비밀번호의 @ · % 가 주소로 해석되지 않게 URL 객체로 조립한다
+    return URL.create("postgresql+psycopg", user, pw, host, port, name).render_as_string(hide_password=False)
 
 
 DB_URL = _build_url()
