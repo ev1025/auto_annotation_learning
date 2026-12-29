@@ -1051,7 +1051,7 @@ function PartsApp({ onPrep, active }) {
     }
   }
   const backToLabel = () => setPage('label')               // 학습은 계속 진행(폴링 유지), 라벨 화면으로 복귀
-  const newRun = () => { syncedRun.current = null; setJob(null); setStatus(null); setCmpJob(null); setCmp(null); setApplied(false); setSvcMsg(null); setPicked(allPartList()); setPage('training') }
+  const newRun = () => { syncedRun.current = null; setJob(null); setStatus(null); setApplied(false); setSvcMsg(null); setPicked(allPartList()); setPage('training') }
 
   const [confirmState, setConfirmState] = useState(null)   // 인앱 확인 모달 {title,message,confirmLabel,danger,onOk}
   const ask = (opts) => setConfirmState(opts)
