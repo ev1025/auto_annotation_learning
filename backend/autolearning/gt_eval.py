@@ -11,7 +11,7 @@ ultralytics 의 val 을 쓰지 않는 이유
   합쳐서 val 에 넣으면 옆 부품 박스가 전부 FP 로 잡혀 수치가 망가진다.
   그래서 클래스별로 그 클래스 gt 폴더만 써서 AP 를 따로 계산한다. 계산식은 _ap() 주석 참고.
 
-프레임 캐시를 results/gt_frames/ 에 따로 두는 이유
+프레임 캐시를 results/gt_build/frames/ 에 따로 두는 이유
   autolabel.cache_dir_of() 는 results/autolabels/<부품>/images/<stem> 을 준다. 그건 학습 이미지
   저장소라서 평가영상 프레임을 거기 넣으면 학습 데이터에 섞인다(= 시험 문제를 미리 보여주는 셈).
   게다가 평가영상은 부품 폴더 밖(_gt_videos)에 있어 part_root_of/resolve_video 로는 찾지도 못한다.
@@ -83,6 +83,15 @@ def _wr(p, img, q=95):
     buf.tofile(str(p))
 
 
+def _jpeg(im, w, lo, hi, q):
+    """폭을 w(lo~hi 로 제한)까지 줄인 JPEG 바이트. 원본이 더 좁으면 키우지 않는다."""
+    w = max(lo, min(int(w), hi))        # 음수·거대값이 그대로 resize 로 가면 예외 -> 500
+    if im.shape[1] > w:
+        im = cv2.resize(im, (w, int(im.shape[0] * w / im.shape[1])))
+    ok, buf = cv2.imencode(".jpg", im, [cv2.IMWRITE_JPEG_QUALITY, q])
+    return buf.tobytes() if ok else None
+
+
 def _safe_name(s):
     """경로 조작 방지. 부품명·영상 stem 이 쿼리·본문으로 들어오므로 구분자를 막는다.
     콜론은 윈도우에서 다른 드라이브(D:x)로 나가고, "." 은 상위 폴더 자신을 가리킨다."""
@@ -135,7 +144,7 @@ def list_videos():
 
 # ==================== 2.2 프레임 준비 ====================
 def prepare(stem, step=15):
-    """영상을 step 간격으로 잘라 results/gt_frames/<stem>/<원본프레임번호>.jpg 로 저장.
+    """영상을 step 간격으로 잘라 results/gt_build/frames/<stem>/<원본프레임번호>.jpg 로 저장.
 
     멱등하게 만드는 방법: 뽑을 프레임 번호를 미리 정해 두고 이미 있는 파일은 건너뛴다.
     step 을 바꿔 다시 불러도 없는 번호만 추가된다(이미 만든 GT 가 가리키는 프레임이 사라지지 않는다).
@@ -187,11 +196,7 @@ def frame_jpeg(stem, idx, w=None):
     im = _rd(fp)
     if im is None:
         return None
-    w = max(64, min(int(w), 4096))      # 음수·거대값이 그대로 resize 로 가면 예외 -> 500
-    if im.shape[1] > w:
-        im = cv2.resize(im, (w, int(im.shape[0] * w / im.shape[1])))
-    ok, buf = cv2.imencode(".jpg", im, [cv2.IMWRITE_JPEG_QUALITY, 85])
-    return buf.tobytes() if ok else None
+    return _jpeg(im, w, 64, 4096, 85)
 
 
 # ==================== 모델 로딩 공용 ====================
@@ -336,41 +341,40 @@ def _train_dirs(part):
     return root / "images", root / "labels"
 
 
-def _draw_label(im, lp, color):
-    """YOLO 라벨 파일(중심x 중심y 폭 높이, 0~1)을 그림 위에 점선으로 옮긴다."""
-    if not lp.exists():
-        return
-    H, W = im.shape[:2]
-    _r, bt, _e = sa._ov_sizes(W, H)
+def _read_label(lp, strict=False):
+    """YOLO 라벨 파일의 박스 [[중심x, 중심y, 폭, 높이], ...](0~1). 칸이 모자란 줄은 건너뛴다.
+
+    숫자가 아닌 줄도 건너뛰지만 strict 면 오류를 낸다. 채점 입력에서 그 줄을 말없이 빼면
+    GT 수가 줄어 판정값이 바뀐다.
+    """
+    out = []
     for ln in lp.read_text(encoding="utf-8").splitlines():
         t = ln.split()
         if len(t) < 5:
             continue
         try:
-            cx, cy, bw, bh = (float(v) for v in t[1:5])
-        except ValueError:
-            continue
-        x1, y1 = int((cx - bw / 2) * W), int((cy - bh / 2) * H)
-        x2, y2 = int((cx + bw / 2) * W), int((cy + bh / 2) * H)
+            out.append([float(v) for v in t[1:5]])
+        except ValueError as e:
+            if strict:
+                raise ValueError(f"{lp}: {e}") from None
+    return out
+
+
+def _draw_label(im, lp, color):
+    """라벨 파일의 박스를 그림 위에 점선으로 옮긴다."""
+    H, W = im.shape[:2]
+    _r, bt, _e = sa._ov_sizes(W, H)
+    for x1, y1, x2, y2 in _label_boxes_px(lp, W, H):
         _dashed_rect(im, (x1, y1), (x2, y2), color, bt)
 
 
 def _label_boxes_px(lp, W, H):
     """라벨 파일의 상대 좌표를 픽셀 좌표로."""
-    out = []
     if not lp.exists():
-        return out
-    for ln in lp.read_text(encoding="utf-8").splitlines():
-        t = ln.split()
-        if len(t) < 5:
-            continue
-        try:
-            cx, cy, bw, bh = (float(v) for v in t[1:5])
-        except ValueError:
-            continue
-        out.append((int((cx - bw / 2) * W), int((cy - bh / 2) * H),
-                    int((cx + bw / 2) * W), int((cy + bh / 2) * H)))
-    return out
+        return []
+    return [(int((cx - bw / 2) * W), int((cy - bh / 2) * H),
+             int((cx + bw / 2) * W), int((cy + bh / 2) * H))
+            for cx, cy, bw, bh in _read_label(lp)]
 
 
 def _crop_to_label(im, lp, pad=3.0, ar=16.0 / 9.0):
@@ -437,24 +441,20 @@ def train_image(part=None, name=None, w=420, box=1, crop=1):
         _draw_label(im, lp, COL_TP)             # 자르기 전에 그린다(좌표 변환 없이)
     if crop:
         im = _crop_to_label(im, lp)
-    H, W = im.shape[:2]
     try:
-        w = max(120, min(1600, int(w)))
+        w = int(w)
     except (TypeError, ValueError):
         w = 420
-    if W > w:
-        im = cv2.resize(im, (w, int(H * w / W)))
-    ok, buf = cv2.imencode(".jpg", im, [cv2.IMWRITE_JPEG_QUALITY, 82])
-    return buf.tobytes() if ok else None
+    return _jpeg(im, w, 120, 1600, 82)
 
 
 def gt_parts_present():
-    """GT 파일이 하나라도 있는 부품. 평가 대상은 사람이 내보낸 것으로 정한다.
+    """GT 파일이 하나라도 있는 부품. 부품을 골라 채점할 때 고를 수 있는 범위다.
 
     예전에는 GT_PARTS 5종에 박혀 있었다. 그런데 실제로 만든 5종이
     bracket·gear_assembly·r-ring·seal_support·split_gearbox 였고 목록에는 shim 이
     들어 있어서, gear_assembly 10장이 채점에서 통째로 빠졌다.
-    GT_PARTS 는 이제 화면에 앞세울 순서로만 쓴다.
+    GT_PARTS 는 여기서 순서로만 쓴다. 부품을 고르지 않은 채점은 GT_PARTS 만 본다(gt_eval_parts).
     """
     out = []
     for part in _known_parts():
@@ -591,17 +591,7 @@ def draft_list():
 def _file_boxes(part, name):
     """내보낸 라벨 파일의 박스. 초안과 견줘 "내보낼 것"을 세는 데 쓴다."""
     lp = _gt_dirs(part)[1] / (name + ".txt")
-    if not lp.exists():
-        return None
-    out = []
-    for ln in lp.read_text(encoding="utf-8").splitlines():
-        t = ln.split()
-        if len(t) >= 5:
-            try:
-                out.append([float(v) for v in t[1:5]])
-            except ValueError:
-                continue
-    return out
+    return _read_label(lp) if lp.exists() else None
 
 
 def draft_pending():
@@ -1003,7 +993,7 @@ def _eval_runs():
 def _prune_eval_runs(keep=KEEP_EVAL_RUNS):
     """오래된 채점 결과 폴더 정리. 최신 keep 개만 남긴다.
 
-    채점 시작을 누를 때마다 gt_eval/<시각>/ 이 새로 쌓여 드롭다운이 지저분해졌다.
+    채점 시작을 누를 때마다 results/GT/eval/<시각>/ 이 새로 쌓여 드롭다운이 지저분해졌다.
     같은 GT를 반복 채점하면 결과가 사실상 같으므로 최신 것만 남긴다.
     """
     for name in _eval_runs()[keep:]:            # _eval_runs 는 시각 역순
@@ -1063,14 +1053,8 @@ def _load_gt(part):
         if im is None:
             continue
         h, w = im.shape[:2]
-        boxes = []
-        for ln in lp.read_text(encoding="utf-8").splitlines():
-            f = ln.split()
-            if len(f) < 5:
-                continue
-            cx, cy, bw, bh = (float(v) for v in f[1:5])
-            boxes.append(((cx - bw / 2) * w, (cy - bh / 2) * h,
-                          (cx + bw / 2) * w, (cy + bh / 2) * h))
+        boxes = [((cx - bw / 2) * w, (cy - bh / 2) * h, (cx + bw / 2) * w, (cy + bh / 2) * h)
+                 for cx, cy, bw, bh in _read_label(lp, strict=True)]
         if not boxes:
             continue
         out[ip.stem] = {"path": ip, "boxes": boxes}
@@ -1090,7 +1074,7 @@ def _dump_series(out, series, report_conf):
     """AP 를 만든 누적 계열을 부품별 CSV 로 남긴다. 채점할 때마다 자동 실행된다.
 
     왜 필요한가
-      화면 표의 TP/FP/FN 은 conf 0.70 한 지점 값이라 그 세 숫자로 AP 를 역산할 수 없다.
+      화면 표의 TP/FP/FN 은 보고 임계(REPORT_CONF) 한 지점 값이라 그 세 숫자로 AP 를 역산할 수 없다.
       심사원이 적분 과정을 검산하겠다고 하면 이 파일을 열어 보여주면 된다.
       한 줄이 검출 1건이고, 누적열을 그대로 적분하면 AP 가 나온다.
 
@@ -1103,7 +1087,6 @@ def _dump_series(out, series, report_conf):
       cum_fp    i 번째까지 누적 FP
       precision cum_tp / i
       recall    cum_tp / 전체 GT 수
-      at_report 이 줄이 보고 임계(conf 0.70) 안에 들어가는가
     """
     for part, d in series.items():
         rows = ["i,conf,match,image,cum_tp,cum_fp,precision,recall"]
@@ -1196,24 +1179,22 @@ def _run_eval(job_id, parts, iou, report_conf, weights):
             flags = _match(dets, gt_map, iou)
             # 프레임별 근거: GT 박스와 검출 박스(신뢰도·TP 여부·IoU)를 그대로 남긴다.
             # 표의 숫자만 보여 주면 "왜 FP 인지"를 확인할 방법이 없다.
-            tp_key = set()
-            for cf, img, ok in flags:
-                if ok:
-                    tp_key.add((img, round(cf, 6)))
             imgs_detail = {}
             for nm, boxes in gt_map.items():
                 imgs_detail[nm] = {"gt": [[int(v) for v in b] for b in boxes], "pred": []}
-            for cf, img, box in sorted(dets, key=lambda d: -d[0]):
+            # flags 는 _match 가 같은 정렬로 낸 결과라 순번이 그대로 짝이다. conf 로 되찾으면
+            # 같은 이미지에 conf 가 같은 검출이 둘일 때 FP 까지 TP 로 찍힌다
+            for (cf, img, box), (_, _, ok) in zip(sorted(dets, key=lambda d: -d[0]), flags):
                 best = max((_iou(box, g) for g in gt_map.get(img, [])), default=0.0)
                 imgs_detail.setdefault(img, {"gt": [], "pred": []})["pred"].append(
                     [int(box[0]), int(box[1]), int(box[2]), int(box[3]),
                      round(float(cf), 4), round(float(best), 4),
-                     1 if (img, round(float(cf), 6)) in tp_key else 0])
+                     1 if ok else 0])
             detail[part] = imgs_detail
             ap, rec, pre = _ap(flags, n_gt)
             tp, fp, fn, p, r, f1 = _at_conf(flags, n_gt, report_conf)
             # 심사원이 AP 적분을 직접 검산하겠다고 하면 이 계열을 보여준다.
-            # 화면의 TP/FP/FN 표는 conf 0.70 한 지점이라 그 세 숫자로는 AP 를 되짚을 수 없다.
+            # 화면의 TP/FP/FN 표는 보고 임계(report_conf) 한 지점이라 그 세 숫자로는 AP 를 되짚을 수 없다.
             # 링크를 누르지 않아도 채점할 때마다 자동으로 파일이 남게 한다.
             series[part] = {"flags": flags, "n_gt": n_gt, "ap": ap}
             # 곡선 왼쪽 끝 (R=0, P=1) 을 붙여 준다. recall 은 누적이라 이미 오름차순이다
@@ -1457,22 +1438,18 @@ def gt_image(part=None, name=None, w=420, box=0):
     im = _rd(ip)
     if im is None:
         return None
-    H, W = im.shape[:2]
     if box:
         # 입력 화면은 "여기 부품이 있다" 표시라 초록 점선으로 둔다(사용자 지시).
         _draw_label(im, lp, COL_TP)
     try:
-        w = max(120, min(1600, int(w)))
+        w = int(w)
     except (TypeError, ValueError):
         w = 420
-    if W > w:
-        im = cv2.resize(im, (w, int(H * w / W)))
-    ok, buf = cv2.imencode(".jpg", im, [cv2.IMWRITE_JPEG_QUALITY, 82])
-    return buf.tobytes() if ok else None
+    return _jpeg(im, w, 120, 1600, 82)
 
 
 def eval_frame(run=None, part=None, name=None, w=900):
-    """GT(초록)와 검출(주황·TP는 파랑)을 한 장에 겹쳐 그린 이미지. 근거 확인용."""
+    """GT(하늘색 점선)와 검출(TP 초록·FP 빨강)을 한 장에 겹쳐 그린 이미지. 근거 확인용."""
     runs = _eval_runs()
     if not runs:
         return None
@@ -1555,17 +1532,11 @@ def eval_frame(run=None, part=None, name=None, w=900):
         # 그림에 같이 적으면 심사에서 "이 숫자가 기준인가"를 묻게 된다.
         label("%s (IoU %.2f)" % ("TP" if b[6] else "FP", b[5]),
               b[0], b[1] - 2, b[3] + 2, col, inside=True)
-    w = max(64, min(int(w or 900), 4096))
-    if W > w:
-        im = cv2.resize(im, (w, int(H * w / W)))
-    ok, buf = cv2.imencode(".jpg", im, [cv2.IMWRITE_JPEG_QUALITY, 88])
-    return buf.tobytes() if ok else None
+    return _jpeg(im, w or 900, 64, 4096, 88)
 
 
-# ==================== 자체 검사 ====================
-# ==================== 시나리오1 전용: 5종 x 10컷 수집 + 탭 마스크 ====================
+# ==================== 시나리오1 전용: 부품별 후보 수집 + 탭 마스크 ====================
 # 이 화면은 일회용이다. 영상을 고르거나 임계값을 만지는 기능을 두지 않는다.
-# 심사 기준(시나리오1)이 conf 0.7 이므로 수집도 그 기준으로만 한다.
 # 후보를 고르는 임계는 낮게 잡는다.
 # 0.70 으로 훑던 것을 내렸다. 0.70 은 심사 기준이 아니라 우리 추론 API 의 출력 규격
 # (0.7 미만은 detections 에 넣지 않는다)이다. 시험시나리오의 판정 지표는 mAP@0.5 이고
@@ -1705,15 +1676,7 @@ def label_of(part, stem, idx):
     lp = _gt_dirs(part)[1] / f"{name}.txt"
     if not lp.exists():
         return {"boxes": [], "src": "none"}
-    boxes = []
-    for ln in lp.read_text(encoding="utf-8").splitlines():
-        t = ln.split()
-        if len(t) >= 5:
-            try:
-                boxes.append([float(t[1]), float(t[2]), float(t[3]), float(t[4])])
-            except ValueError:
-                continue
-    return {"boxes": boxes, "src": "file"}
+    return {"boxes": _read_label(lp), "src": "file"}
 
 
 def _known_parts():
@@ -1772,7 +1735,7 @@ def tap_box(stem, idx, points):
     """탭한 점으로 SAM2 마스크를 만들고 그 마스크의 외곽 박스를 돌려준다.
 
     학습 화면의 '입력 마스크' 와 같은 엔진을 쓴다. 다만 이쪽 프레임은 평가 트리
-    (results/gt_frames)에 있어 sa.mask_preview 가 쓰는 영상키로는 찾지 못한다.
+    (results/gt_build/frames)에 있어 sa.mask_preview 가 쓰는 영상키로는 찾지 못한다.
     그래서 프레임을 직접 읽어 같은 절차를 밟는다.
 
     points: [[rx, ry, label]] 0~1 비율. label 1=포함점, 0=제외점.
