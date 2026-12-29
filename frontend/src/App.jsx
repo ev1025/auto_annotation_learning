@@ -120,7 +120,8 @@ function AutoLabelView({ onPrep, active }) {
   }, [])
   useEffect(() => { loadShots() }, [loadShots])
   const [showReview, setShowReview] = useState(false)   // 라벨 검수 모달
-  const [reviewFrames, setReviewFrames] = useState([])
+  const [reviewAll, setReviewAll] = useState([])
+  const reviewFrames = reviewAll.filter(f => !f.gone)   // 지웠거나 지우는 중인 것은 가린다
   const [zoomFrame, setZoomFrame] = useState(null)      // 검수에서 클릭해 확대한 프레임
 
   const [session, setSession] = useState(() => localStorage.getItem(SESSION_KEY) || null)
@@ -271,7 +272,7 @@ function AutoLabelView({ onPrep, active }) {
       .map(i => [i, vp[i].map(p => [p.rx, p.ry, p.lab])])
   }
   const hasTaps = (name) => Object.values(ptsBySrc[name] || {}).some(a => a.length)
-  const isLabeled = (name) => !!labeledMap[name]
+  const isLabeled = (name) => labeledMap[name]?.labels > 0   // 라벨이 없는 영상도 0장으로 들어 있다
   const pfTrain = (pf) => (pf.videos || []).map(v => v.name)             // 부품 폴더의 영상들(전부 학습용)
   const pfStatus = (pf) => {                                             // 부품 상태
     const tr = pfTrain(pf)
@@ -394,16 +395,23 @@ function AutoLabelView({ onPrep, active }) {
   // 서버가 주는 combo 는 '원본 + 마스크 + 박스 + 점' 을 합쳐 그린 한 장이라 원본을 대신할 수 있다.
   const maskShown = !!(activeMask && !activeMask.error && activeMask.combo)
   const partName = curPartFolder ? partOf(curPartFolder.folder) : ''
-  const openReview = () => {   // 현재 부품의 생성된 학습 프레임(세션 무관)을 검수 모달로
+  const openReview = async () => {   // 현재 부품의 생성된 학습 프레임(세션 무관)을 검수 모달로
     if (!partName) return
-    fetch(`/api/sam2/part_frames?part=${encodeURIComponent(partName)}`).then(r => r.json())
-      .then(d => { setReviewFrames(d.frames || []); setShowReview(true) }).catch(() => {})
+    const d = await api(`/api/sam2/part_frames?part=${encodeURIComponent(partName)}`)
+    if (d.error) { setAlertMsg('라벨 목록을 불러오지 못했습니다. 잠시 뒤 라벨 검수를 눌러 주세요.'); return }
+    setReviewAll(d.frames || []); setShowReview(true)
   }
   const delReviewFrame = async (f) => {   // 잘못된 프레임 삭제(그 프레임이 속한 세션에서 제거)
-    await fetch('/api/sam2/delete_train_frame', {
+    // 답을 기다렸다 빼면 다음 × 를 누르려는 순간 칸이 밀린다. 먼저 가리고, 못 지웠으면 제자리에 다시 보인다
+    const setGone = (gone) => setReviewAll(fs => fs.map(x => x.part === f.part && x.name === f.name ? { ...x, gone } : x))
+    setGone(true)
+    const r = await api('/api/sam2/delete_train_frame', {
+      keepalive: true,   // 빠르게 여러 장 지우고 새로고침하면 줄 서 있던 것이 버려져 되살아난다
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session: f.session, name: f.name, part: f.part })
-    }).catch(() => {})
-    setReviewFrames(fs => fs.filter(x => !(x.session === f.session && x.name === f.name)))
+    })
+    setGone(!r.error)   // 지우는 사이 목록을 다시 열었어도 맞는다
+    if (r.error) { setAlertMsg(`프레임을 지우지 못했습니다: ${r.error}. 목록에 되돌렸으니 잠시 뒤 다시 지워 주세요.`); return }
+    loadSessions(); loadLabeled()   // 다 지운 부품은 라벨된 부품에서 빠진다
   }
   // 영상 삭제: 확인·오류 모두 인앱 모달(네이티브 dialog 안 씀). 프레임·라벨도 함께 정리된다
   const deleteVideo = async (name) => {

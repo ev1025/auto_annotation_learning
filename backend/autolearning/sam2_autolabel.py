@@ -56,7 +56,7 @@ def _db():
 
 
 def _db_sync_part(video_or_part):
-    """라벨 생성 직후 그 부품을 DB 에 동기화. 영상 키(부품경로 · <부품>/<stem> · stem)나 부품 폴더명을 받는다."""
+    """라벨 생성 직후 그 부품을 DB 에 동기화. 영상 키(부품경로 · <부품>/<stem> · stem)나 부품 폴더명을 받는다. 못 했으면 None."""
     m = _db()
     if not m:
         return
@@ -76,6 +76,7 @@ def _db_sync_part(video_or_part):
               f"주석 {st['ann']}(참조샷 {st['ann_ref']})", flush=True)
     else:
         print(f"[DB] {video_or_part} 동기화 안 됨", flush=True)
+    return st
 
 
 def _db_sync_runs():
@@ -2066,11 +2067,12 @@ def delete_train_frame(session, name, part=None):
     else:
         store = _store_for_frame(name)
     stem_name = Path(name).stem
-    removed = False
-    for p in (store["labels"] / (stem_name + ".txt"), store["boxs"] / name):   # 라벨·boxs 제거(프레임캐시는 보존)
-        if p.exists():
-            p.unlink(missing_ok=True); removed = True
-    return {"ok": True, "name": name} if removed else {"error": "대상 없음"}
+    for p in (store["boxs"] / name, store["labels"] / (stem_name + ".txt")):   # boxs·라벨 제거(프레임캐시는 보존)
+        p.unlink(missing_ok=True)    # 라벨이 마지막이라 지우다 실패하면 목록에 그대로 남는다
+    # 검수 목록과 라벨 수는 DB 에서 읽는다. 지울 파일이 없어도 맞춘다(DB 에만 남은 프레임도 다시 누르면 빠진다)
+    if not _db_sync_part(f"{store['root'].name}/{_video_stem(name)}"):
+        return {"error": "목록(DB)에 반영하지 못함"}
+    return {"ok": True, "name": name}
 
 # ==================== 영상 삭제(모달) — 원본·프레임·오토라벨 산출을 함께 정리 ====================
 def delete_video(src):

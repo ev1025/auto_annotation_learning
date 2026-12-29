@@ -378,6 +378,48 @@ class FrameNames(unittest.TestCase):
                          sa.delete_train_frame("s", "v1_00000.jpg", str(elsewhere)))
         self.assertFalse((_env.config.AUTOLABELS / "gear" / "labels" / "v1_00000.txt").exists())
 
+    def test_deleted_frame_leaves_the_review_list_and_the_counts(self):
+        _env.make_part("axle")                           # 영상 이름이 같고 이름순으로 앞인 다른 부품
+        for part in ("gear", "axle"):
+            m.sync_part(part)
+        root = _env.config.AUTOLABELS / "gear"
+        point = [[0.5, 0.5, 1]]
+        sa.save_shot(key("gear"), 1, point)
+        self.assertEqual({"ok": True, "name": "v1_00001.jpg"}, sa.delete_train_frame("s", "v1_00001.jpg", "gear"))
+        # 화면의 목록과 라벨 수는 DB 에서, 학습은 라벨 파일에서 읽는다. 둘이 같이 줄어야 한다
+        self.assertEqual(["v1_00000.jpg", "v1_00002.jpg"], [f["name"] for f in reads.list_part_frames("gear")["frames"]])
+        self.assertEqual(sa.list_part_frames("gear"), reads.list_part_frames("gear"))
+        self.assertEqual({"v1": {"labels": 5, "frames": 6}}, reads.parts_sessions()[0]["videos"])
+        self.assertEqual(["v1_00000.jpg", "v1_00002.jpg"], sorted(p.name for p in (root / "boxs").iterdir()))
+        self.assertEqual((3, {"v1": {"1": point}}), (len(list((root / "images" / "v1").iterdir())), reads.load_shots()))
+        (root / "labels" / "v1_00000.txt").unlink()      # 예전에 파일만 지워져 목록에 남은 것도 다시 누르면 빠진다
+        (root / "boxs" / "v1_00000.jpg").unlink()
+        for name in ("v1_00000.jpg", "v1_00002.jpg"):
+            self.assertEqual({"ok": True, "name": name}, sa.delete_train_frame("s", name, "gear"))
+        self.assertEqual((0, {"parts": ["axle"]}), (reads.list_part_frames("gear")["count"], reads.labeled_parts()))
+
+    def test_deleted_frame_that_the_db_still_lists_is_an_error(self):
+        m.sync_part("gear")
+        ok, bad = {"ok": True, "name": "v1_00001.jpg"}, {"error": "목록(DB)에 반영하지 못함"}
+        with mock.patch.object(m, "sync_part", return_value=None):       # DB 가 잠깐 막힘
+            self.assertEqual(bad, sa.delete_train_frame("s", "v1_00001.jpg", "gear"))
+        self.assertEqual(3, reads.list_part_frames("gear")["count"])
+        self.assertEqual(ok, sa.delete_train_frame("s", "v1_00001.jpg", "gear"))     # 다시 누르면 빠진다
+        self.assertEqual(2, reads.list_part_frames("gear")["count"])
+        self.assertEqual(bad, sa.delete_train_frame("s", "v1_00002.jpg", "old"))     # 다른 화면에서 이름을 바꾼 부품
+
+    def test_failed_delete_keeps_the_label(self):        # 라벨만 지워지면 목록에는 있는데 학습에서는 빠진다
+        real = Path.unlink
+
+        def unlink(p, missing_ok=False):
+            if p.suffix == ".jpg":
+                raise PermissionError("in use")
+            real(p, missing_ok)
+
+        with mock.patch.object(Path, "unlink", unlink), self.assertRaises(PermissionError):
+            sa.delete_train_frame("s", "v1_00001.jpg", "gear")
+        self.assertTrue((_env.config.AUTOLABELS / "gear" / "labels" / "v1_00001.txt").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
