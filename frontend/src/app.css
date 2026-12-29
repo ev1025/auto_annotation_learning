@@ -1112,7 +1112,7 @@ button.prep-chip:hover { border-color: var(--accent); }
   .train-monitor { flex: 1 1 auto; overflow: visible; }             /* 스크롤은 .tab-pane 하나 */
   .train-split.running .train-monitor { order: -1; }                /* 학습 중엔 진행률·로그를 위로 */
   /* 폰: 상태 줄과 동작 줄을 위아래로 쌓고 버튼은 가로를 채운다 */
-  .train-bar { flex-wrap: wrap; gap: var(--sp-5); }
+  .train-bar { flex-wrap: wrap; gap: var(--sp-5); height: auto; }   /* 60px 로 두면 접힌 버튼이 아래 진행 칸을 덮는다 */
   .train-bar-state { flex: 1 1 100%; }
   .train-bar-actions { flex: 1 1 100%; margin-left: 0; flex-wrap: wrap; }
   .train-bar-actions .act-btn { flex: 1 1 auto; min-height: 46px; font-size: var(--fs-md); }

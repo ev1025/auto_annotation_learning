@@ -41,8 +41,7 @@ def main():
                            spec.get("classes"), bool(spec.get("augment")))
     except Exception:                # noqa: BLE001 - 무엇이 터졌는지 파일에 남겨야 부모가 안다
         j.update(stage="error", running=False, error=traceback.format_exc()[-400:])
-    finally:
-        j.update(running=False)
+    finally:                         # Ctrl+C 처럼 끝맺지 못했으면 running 인 채로 남겨 부모가 죽은 것으로 안다
         j.flush(force=True)
     return 0
 

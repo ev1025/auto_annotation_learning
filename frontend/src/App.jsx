@@ -1041,14 +1041,7 @@ function PartsApp({ onPrep, active }) {
     // 유령 패널이 계속 남는다.
     loadTrain()
     setPage('training')
-    if (job && job !== 'err' && !status?.running) {
-      fetch(`/api/sam2/status?job=${job}`).then(r => r.json())
-        .then(d => {
-          if (d && d.error) { setJob(null); setStatus(null) }   // 백엔드가 '없는 잡'이라고 확인해준 경우만 정리
-          else if (d) setStatus(d)
-        })
-        .catch(() => {})   // 일시적 통신 오류로 정상 결과를 지우지 않는다
-    }
+    if (job && job !== 'err' && !status?.running) syncJob(job)
   }
   const backToLabel = () => setPage('label')               // 학습은 계속 진행(폴링 유지), 라벨 화면으로 복귀
   const newRun = () => { syncedRun.current = null; setJob(null); setStatus(null); setApplied(false); setSvcMsg(null); setPicked(allPartList()); setPage('training') }
@@ -1079,23 +1072,28 @@ function PartsApp({ onPrep, active }) {
     setApplied(false)                                  // 새로 학습하면 이전 적용 표시는 무효
     setJob(r.job); setStatus({ stage: 'start', running: true, log: [] })   // 학습 시작 → 로그 뷰어로 전환
   }
+  const jobRef = useRef(null); jobRef.current = job   // 늦게 온 응답이 지금 보는 학습 것인지 가린다
+  // 서버에 학습 상태를 물어 화면에 붙인다(진행 조회 · 새로고침 복구 · 학습 화면 열기 공용).
+  const syncJob = async (id) => {
+    const d = await api(`/api/sam2/status?job=${id}`)
+    if (jobRef.current !== id) return
+    if (d.error && !d.stage && d.error !== 'unknown job') return   // 통신 실패는 다음 차례에 다시 묻는다
+    if (d.stage) { setStatus(d); return }                          // 오류로 끝난 학습도 문구째 보여준다
+    // 서버가 재시작되면 잡 목록(메모리)이 비어 'unknown job' 이 온다. 오류로 보여주지 말고
+    // 지금 돌고 있는 잡이 있으면 그걸 이어 붙이고, 없으면 학습 화면을 초기 상태로 되돌린다.
+    const a = await api('/api/sam2/active')
+    if (a.error || jobRef.current !== id) return
+    if (a.job && a.kind === 'multiclass') { setJob(a.job); setStatus(a) }
+    else { setJob(null); setStatus(null) }
+  }
+  const polling = !!job && (!status || running)       // 새로고침 직후처럼 상태를 아직 모르면 알게 될 때까지 묻는다
   useEffect(() => {
-    if (!job || job === 'err' || !status?.running) return
-    const t = setInterval(async () => {
-      const d = await fetch(`/api/sam2/status?job=${job}`).then(r => r.json()).catch(() => null)
-      if (!d || d.error) {
-        // 서버가 재시작되면 잡 목록(메모리)이 비어 'unknown job' 이 온다. 오류로 보여주지 말고
-        // 지금 돌고 있는 잡이 있으면 그걸 이어 붙이고, 없으면 학습 화면을 초기 상태로 되돌린다.
-        clearInterval(t)
-        const a = await fetch('/api/sam2/active').then(r => r.json()).catch(() => null)
-        if (a && a.job && a.kind === 'multiclass') { setJob(a.job); setStatus(a) }
-        else { setJob(null); setStatus(null) }
-        return
-      }
-      setStatus(d); if (!d.running) clearInterval(t)
-    }, 1500)
+    if (!polling) return
+    syncJob(job)
+    const t = setInterval(() => syncJob(job), 1500)
     return () => clearInterval(t)
-  }, [job, status?.running])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [job, polling])
 
   const notify = (message) =>   // 인앱 알림(네이티브 alert 대체)
     ask({ title: '알림', message, confirmLabel: '확인', alertOnly: true, onOk: () => {} })
@@ -1134,17 +1132,13 @@ function PartsApp({ onPrep, active }) {
   }, [job])
   useEffect(() => { if (session) sessionStorage.setItem('xr_session', session) }, [session])
 
-  // 마운트 시 복구: 세션스토리지로 되살린 page/job 에 실제 상태를 다시 붙인다(백엔드 JOBS 가 완료 잡도 보관).
-  // 잡이 소실됐으면(백엔드 재시작 등) 처음(라벨)으로 안전 복귀. 세션 복구가 없으면 실행 중 잡만 재진입.
+  // 마운트 시 복구: 세션스토리지로 되살린 page 에 목록을 다시 채운다. job 의 상태는 위 진행 조회가 붙인다
+  // (백엔드 JOBS 가 완료 잡도 보관). 세션 복구가 없으면 실행 중 잡만 재진입.
   useEffect(() => {
-    const jb = sessionStorage.getItem('xr_job')
     if (page === 'training') {
       loadTrain()                                    // 학습 설정/결과 어느 쪽이든 부품목록 재로딩
       fetch('/api/sam2/served').then(r => r.json()).then(d => setServed(d && !d.none ? d : null)).catch(() => {})
       loadModels()
-      if (jb) fetch(`/api/sam2/status?job=${jb}`).then(r => r.json())
-        .then(d => { if (d && !d.error) setStatus(d); else { setJob(null) } })
-        .catch(() => { setJob(null) })
     } else {
       // 다른 곳(폰 등)에서 실행 중인 잡이 있으면 그 잡에 다시 붙는다.
       // 화면 이동은 '이 탭에서 처음 여는 경우'에만 한다. 예전에는 항상 옮겼는데,
@@ -1266,7 +1260,6 @@ function PartsApp({ onPrep, active }) {
     }).then(x => x.json()).catch(() => ({ error: '중단 요청 실패' }))
     if (r.error) { notify(r.error); return }
     // 중단은 배치 콜백에서 잡히므로 1~2초 안에 stage 가 cancelled 로 바뀐다. 폴링이 받아 화면을 정리한다.
-    fetch('/api/sam2/active').then(x => x.json()).then(a => { if (!a?.running) setJob(null) }).catch(() => {})
   }
 
   const ep = status?.epoch || 0
@@ -1296,6 +1289,8 @@ function PartsApp({ onPrep, active }) {
 
   // ── 학습 완료 후: 평가(compare) 단계 진행/표시 ──
   const trainDone = status?.stage === 'done' && !status?.error
+  // 돌고 있거나 결과(완료·중단)를 보여주는 중이 아니면 시작할 수 있다. 오류로 끝나도 이 자리에서 다시 시작한다.
+  const canStart = !running && !trainDone && status?.stage !== 'cancelled'
   const baseSet = new Set(served?.classes || [])   // 현재 서비스 모델이 가진 부품(학습됨 배지 판정)
 
   return (
@@ -1369,9 +1364,10 @@ function PartsApp({ onPrep, active }) {
                 {/* 진행 상태(링·단계명·스피너)는 로그 왼쪽으로 뺐다. 여기에 두면 링이 들어올 때마다
                     바 높이가 커졌다 작아졌다 한다. 이 줄에는 한 줄짜리 안내만 남긴다. */}
                 <div className="train-bar-state">
-                  {(!job || !status) && (
+                  {canStart && (
                     <span className="al-hint">
-                      {items.length === 0 ? !listErr && '라벨 생성된 부품이 없습니다'
+                      {job && !status ? '학습 상태를 확인하는 중...'
+                        : items.length === 0 ? !listErr && '라벨 생성된 부품이 없습니다'
                         : selected.length === 0 ? '학습할 부품을 선택하세요'
                         : `학습 대상 ${selected.length}종 선택됨`}
                     </span>
@@ -1379,12 +1375,12 @@ function PartsApp({ onPrep, active }) {
                 </div>
 
                 <div className="train-bar-actions">
-                  {(!job || !status) && <>
+                  {canStart && <>
                     <span className="al-hint">Epoch</span>
                     <input className="ep-in" type="number" min={1} value={epochs}
                            onChange={(e) => setEpochs(Math.max(1, Math.floor(+e.target.value) || 1))} />
                     <button className="act-btn train" onClick={runTrain}
-                            disabled={selected.length === 0}>학습 시작</button>
+                            disabled={selected.length === 0 || (job && !status)}>학습 시작</button>
                   </>}
                   {running && <button className="act-btn stop" onClick={doCancel}>■ 학습 중단</button>}
                   {/* 순서: 새 학습 · 신규 모델 적용 · 모델 변경.

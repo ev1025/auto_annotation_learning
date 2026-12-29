@@ -2,8 +2,11 @@
 """학습 작업 시작 · 상태 조회와 모델 적용 · 고정 · 삭제(sam2_autolabel)."""
 import json
 import shutil
+import subprocess
+import sys
 import threading
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import _env
@@ -98,6 +101,71 @@ class JobStatus(Base):
                 self.assertEqual({"error": "unknown job"}, sa.job_status(bad))
                 self.assertNotIn(bad, sa.JOBS)       # 여기 남으면 cancel 이 그 경로로 파일을 만든다
         self.assertEqual({"stage": "train"}, sa.job_status("0123abcd"))
+
+    JID = "0123abcd"
+
+    def _left(self, pid=0x7FFFFFFC, **d):                    # 없는 프로세스 번호
+        """학습 프로세스가 남긴 상태 파일과 '학습 중' 표시."""
+        sa._job_file(self.JID).write_text(json.dumps({"stage": "train", "running": True, "error": None, "epoch": 3, **d}), encoding="utf-8")
+        (sa.JOBS_DIR / "running.json").write_text(json.dumps({"job": self.JID, "pid": pid}), encoding="utf-8")
+
+    def test_killed_training_is_an_error(self):
+        """강제로 끝난 프로세스는 마지막 상태를 못 남긴다. 서버를 다시 켜면 _PROC 도 비어 있다."""
+        for name, proc in (("서버는 그대로", {self.JID: mock.Mock(**{"poll.return_value": -9})}), ("서버를 다시 켬", {})):
+            with self.subTest(name), mock.patch.dict(sa._PROC, proc, clear=True):
+                self._left()
+                d = sa.job_status(self.JID)
+                self.assertEqual(("error", False, 3), (d["stage"], d["running"], d["epoch"]))
+                self.assertIn("다시 시작", d["error"])
+                for stage in ("done", "cancelled"):          # 끝까지 갔거나 사람이 멈춘 학습은 오류가 아니다
+                    self._left(stage=stage, running=False)
+                    self.assertEqual((stage, None), (sa.job_status(self.JID)["stage"], sa.job_status(self.JID)["error"]))
+
+    def test_restarted_server_checks_the_pid_is_still_the_training(self):
+        """서버만 다시 켰으면 학습은 살아 있다. 컨테이너를 다시 켜면 그 번호를 다른 프로세스가 쓸 수 있다."""
+        for arg, running in ((f"{self.JID}.spec.json", True), ("dashboard_api.py", False)):
+            with subprocess.Popen([sys.executable, "-c", "input()", arg], stdin=subprocess.PIPE) as p, self.subTest(arg):
+                self._left(pid=p.pid)
+                self.assertEqual(running, sa.job_status(self.JID)["running"])
+                self.assertEqual(running, bool(sa._running_child()))
+                sa._job_file("fedcba98").write_text('{"stage": "train", "running": true}', encoding="utf-8")
+                self.assertFalse(sa.job_status("fedcba98")["running"])      # 도는 것은 다른 학습이다
+                p.communicate(b"\n")
+            self.assertEqual("error", sa.job_status(self.JID)["stage"])      # 방금 끝난 번호
+
+    def test_finishing_while_asked_is_not_a_crash(self):
+        """상태를 묻는 순간 정상으로 끝나면 마지막 상태를 읽어야 한다."""
+        def poll():
+            self._left(stage="done", running=False)
+            return 0
+        self._left()
+        with mock.patch.dict(sa._PROC, {self.JID: mock.Mock(poll=poll)}):
+            self.assertEqual("done", sa.job_status(self.JID)["stage"])
+
+    def test_last_state_is_written_even_while_it_is_read(self):
+        """윈도우는 화면이 상태 파일을 읽는 순간 그 파일을 못 바꾼다. 마지막 상태를 놓치면 끝난 학습이 죽은 것으로 보인다."""
+        self._left()
+        real, left = Path.replace, [1, 1]                    # 두 번 막히고 세 번째에 된다
+
+        def replace(p, to):
+            if left:
+                left.pop()
+                raise PermissionError("in use")
+            return real(p, to)
+
+        with mock.patch.object(Path, "replace", replace), mock.patch.object(sa.time, "sleep"):
+            sa.JobIO(sa._job_file(self.JID), stage="done", running=False).flush(force=True)
+        self.assertEqual("done", sa.job_status(self.JID)["stage"])
+
+    def test_ctrl_c_is_not_a_normal_end(self):
+        import train_proc
+        spec = sa.JOBS_DIR / "spec.json"
+        spec.write_text(json.dumps({"job": self.JID, "session": "s", "epochs": 1, "job_file": str(sa._job_file(self.JID))}), encoding="utf-8")
+        self.addCleanup(sa._BUSY.update, on=False)
+        with mock.patch.object(sa, "_run_multiclass", side_effect=KeyboardInterrupt), \
+                mock.patch.object(sys, "argv", ["train_proc.py", str(spec)]), self.assertRaises(KeyboardInterrupt):
+            train_proc.main()
+        self.assertEqual("error", sa.job_status(self.JID)["stage"])
 
 
 class StartMulticlass(Base):

@@ -36,6 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))  # 공�
 sys.path.insert(0, str(Path(__file__).resolve().parent))                   # backend/autolearning (autolabel 등)
 import cv2
 import numpy as np
+import psutil
 import torch
 
 import config
@@ -315,13 +316,16 @@ class JobIO(dict):
         if not force and now - self._t < 0.7:         # 배치마다 쓰면 디스크가 시달린다
             return
         self._t = now
-        try:
-            self._p.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._p.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self, ensure_ascii=False, default=str), encoding="utf-8")
-            tmp.replace(self._p)                      # 읽는 쪽이 반쪽 파일을 보지 않게
-        except (OSError, TypeError):
-            pass
+        # force = 마지막 상태. 윈도우는 화면이 읽는 순간 못 바꾸는데, 놓치면 다 끝난 학습이 죽은 것으로 보여 다시 해 본다
+        for _ in range(20 if force else 1):
+            try:
+                self._p.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self._p.with_suffix(".tmp")
+                tmp.write_text(json.dumps(self, ensure_ascii=False, default=str), encoding="utf-8")
+                tmp.replace(self._p)                  # 읽는 쪽이 반쪽 파일을 보지 않게
+                return
+            except (OSError, TypeError):
+                time.sleep(0.05 if force else 0)
 
 
 def _job_file(jid):
@@ -335,12 +339,14 @@ def job_status(jid):
     f = _job_file(jid)
     if f.exists():
         try:
+            # 파일보다 먼저 본다. 나중에 보면 그 사이 정상으로 끝난 학습을 죽은 것으로 안다
+            p = _PROC.get(jid)                          # 서버를 다시 켜면 비어 있어 running.json 으로 확인한다
+            alive = p.poll() is None if p else (_running_child() or {}).get("job") == jid
             d = json.loads(f.read_text(encoding="utf-8"))
-            if _PROC.get(jid) is not None and _PROC[jid].poll() is not None and d.get("running"):
+            if d.get("running") and not alive:
                 # 자식이 죽었는데 파일이 running 이면(강제 종료·크래시) 그대로 두지 않는다
-                d["running"] = False
-                d.setdefault("stage", "error")
-                d.setdefault("error", "학습 프로세스가 예기치 않게 끝났습니다.")
+                d.update(running=False, stage="error",
+                         error="끝나기 전에 멈췄습니다(메모리 부족 · 서버 재시작 등). 학습을 다시 시작하세요.")
             JOBS[jid] = d
             return d
         except (OSError, ValueError):
@@ -1447,35 +1453,17 @@ def _running_child():
     예전에는 _BUSY 가 메모리에만 있어서, 재시작 뒤 두 번째 학습이 그대로 시작돼
     같은 시각에 학습이 둘 돌았다(2026-09-02 08:29 / 08:48).
     """
-    f = JOBS_DIR / "running.json"
-    if not f.exists():
-        return None
     try:
-        d = json.loads(f.read_text(encoding="utf-8"))
-        os.kill(int(d["pid"]), 0)                  # 살아 있는지만 확인(신호 0)
-        return d
-    except (OSError, ValueError, KeyError, ProcessLookupError):
-        try:
-            f.unlink()
-        except OSError:
-            pass
+        d = json.loads((JOBS_DIR / "running.json").read_text(encoding="utf-8"))
+        # 번호가 살아 있는지만 보면 안 된다. 컨테이너를 다시 켜면 번호를 처음부터 매겨 남이 같은 번호를 쓴다
+        return d if any(d["job"] in a for a in psutil.Process(int(d["pid"])).cmdline()) else None
+    except (OSError, ValueError, KeyError, psutil.Error):
         return None
 
 
 def _reap(jid, proc):
-    """자식이 끝나면 잠금을 풀고 마지막 상태를 정리한다."""
+    """자식이 끝나면 잠금을 푼다. 마지막 상태를 못 남기고 죽었는지는 job_status 가 가린다."""
     rc = proc.wait()
-    d = job_status(jid)
-    if isinstance(d, dict) and d.get("running"):
-        d["running"] = False
-        if rc != 0:
-            d["stage"], d["error"] = "error", f"학습 프로세스 종료 코드 {rc}"
-        JOBS[jid] = d
-        try:
-            _job_file(jid).write_text(json.dumps(d, ensure_ascii=False, default=str),
-                                      encoding="utf-8")
-        except OSError:
-            pass
     for f in (JOBS_DIR / "running.json", Path(str(_job_file(jid)) + ".cancel")):
         try:
             f.unlink()
