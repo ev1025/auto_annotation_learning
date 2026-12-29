@@ -1,4 +1,4 @@
-"""Surion 스택(지성현 영역)의 데이터 루트에 배경 984장을 넣는다. 학습 시 자동 산입된다."""
+"""Surion 스택의 데이터 루트에 배경 984장을 넣는다. 학습 시 자동 산입된다."""
 import shutil
 from pathlib import Path
 SRC = Path("/workspace/data2/user/xr_autolearning/data/bell412/_negatives/images")

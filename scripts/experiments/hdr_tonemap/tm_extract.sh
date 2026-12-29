@@ -2,10 +2,11 @@
 # HLG(HDR) 평가영상을 SDR 로 톤매핑해 같은 프레임 번호로 뽑는다.
 # npl=200: 기본값 100 은 부품 영역의 17% 가 날아갔고(포화), 200 이 대비를 가장 살렸다.
 set -u
-SRC=/home/mrod/xr_autolearning/data/bell412/_gt_videos
-NAIVE=/home/mrod/xr_autolearning/results/gt_frames
-OUT=/home/mrod/xr_autolearning/results/gt_frames_tm
-TMP=/home/mrod/tm_tmp
+R=${XR_BASE:?저장소 루트를 XR_BASE 로 준다}
+SRC=$R/data/bell412/_gt_videos
+NAIVE=$R/results/gt_frames
+OUT=$R/results/gt_frames_tm
+TMP=$(mktemp -d) || exit 1                  # 아래 rm -rf 대상이라 못 만들면 멈춘다
 mkdir -p "$OUT"
 for stem_dir in "$NAIVE"/*/; do
   stem=$(basename "$stem_dir")

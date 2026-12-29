@@ -3,7 +3,7 @@
 60시간짜리 1280 재학습을 걸기 전에 2분으로 방향을 확인하는 용도."""
 import sys
 from pathlib import Path
-BASE = Path(r"C:/Users/eg287/OneDrive/바탕 화면/project/수리온/xr_autolearning")
+BASE = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(BASE / "scripts" / "experiments"))
 import gt_viewer as gv
 from ultralytics import YOLO
