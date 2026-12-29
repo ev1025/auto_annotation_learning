@@ -6,11 +6,13 @@ import sys
 import threading
 import types
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import _env
 import autolabel
 import numpy as np
+import parts_registry as reg
 import sam2_autolabel as sa
 import torch
 from db import migrate_from_files as m
@@ -18,6 +20,7 @@ from db import reads
 
 
 JPG = autolabel.cv2.imencode(".jpg", np.zeros((8, 8, 3), np.uint8))[1].tobytes()
+NEW = "0 0.1 0.1 0.2 0.2"                                # 대역이 만드는 라벨(_env.make_part 의 것과 다른 값)
 
 
 def key(part, stem="v1"):
@@ -175,16 +178,20 @@ class Label(unittest.TestCase):
         _env.reset()
         _env.make_part("gear", stems=("v1", "v2"))
         sa._BUSY["on"] = False
+        self.used = {}                                   # 영상 -> SAM2 가 받은 점
 
     def run_job(self, start, *args, meanwhile=lambda stem: None):
         """SAM2 전파만 대역으로 바꾸고 작업을 이 스레드에서 끝까지 돌린다. 대역은 새 라벨 하나를 쓴다.
         meanwhile(영상) 은 그 라벨을 쓴 직후, 곧 라벨을 만드는 동안에 부른다."""
         def propagate(video, shots, labels, boxs, progress=None):
             progress("propagate", 1, 3)
-            stem = video.rsplit("/", 1)[-1]
-            (labels / f"{stem}_00001.txt").write_text("new", encoding="utf-8")
+            stem, frames = video.rsplit("/", 1)[-1], autolabel._frames(video)
+            self.used[stem] = shots
+            (labels / f"{stem}_00001.txt").write_text(NEW, encoding="utf-8")
             (boxs / f"{stem}_00001.jpg").write_bytes(JPG)
             meanwhile(stem)
+            for f in frames:
+                sa._rd(f)                                # 진짜 함수도 라벨을 쓸 때 프레임을 다시 읽는다
             return 2, 3
 
         with mock.patch.object(sa, "_propagate_into", propagate), \
@@ -200,17 +207,52 @@ class Label(unittest.TestCase):
             j = self.run_job(sa.start_parts_label, key("gear"), [[0, [[0.5, 0.5, 1]]]])
         self.assertEqual(("done", "v1", 2, 3, None), tuple(j[k] for k in ("stage", "video", "labels", "frames", "error")))
 
-    def files(self):
-        """gear 의 라벨 · 박스 그림 {이름: 내용}"""
-        root = _env.config.AUTOLABELS / "gear"
+    def test_unsaved_points_are_still_used(self):
+        p, real = [[0.5, 0.5, 1]], Path.replace
+        sa.save_shot(key("gear", "v2"), 0, p)            # 파일은 있고, 거기에 v1 의 점은 없다
+
+        def replace(f, to):                              # 다른 프로그램이 shots.json 을 열고 있어 저장하지 못한다(윈도우)
+            if f.name == "shots.tmp":
+                raise PermissionError("in use")
+            return real(f, to)
+
+        for start, arg in ((sa.start_parts_label, (key("gear"), [[0, p]])),
+                           (sa.start_parts_label_batch, ([{"video": key("gear"), "shots": [[0, p]]}],))):
+            self.used.clear()
+            with mock.patch.object(Path, "replace", replace), self.assertLogs(sa.logger, "ERROR"):
+                self.run_job(start, *arg)
+            self.assertEqual({"v1": [[0, p]]}, self.used)
+
+    def files(self, part="gear"):
+        """부품의 라벨 · 박스 그림 {이름: 내용}"""
+        root = _env.config.AUTOLABELS / part
         return {p.name: p.read_bytes() for d in ("labels", "boxs") for p in (root / d).iterdir()}
 
     def test_relabel_replaces_only_that_video(self):
         v2 = {k: v for k, v in self.files().items() if k.startswith("v2")}
+        left = _env.config.AUTOLABELS / "gear" / "_new" / "labels"
+        left.mkdir(parents=True)
+        (left / "v2_00009.txt").write_text(NEW, encoding="utf-8")          # v2 를 만들다 서버가 꺼졌다
         self.run_job(sa.start_parts_label, key("gear"), [[0, [[0.5, 0.5, 1]]]])
-        self.assertEqual({"v1_00001.txt": b"new", "v1_00001.jpg": JPG, **v2}, self.files())
+        self.assertEqual({"v1_00001.txt": NEW.encode(), "v1_00001.jpg": JPG, **v2}, self.files())
         self.assertEqual(["boxs", "images", "labels", "shots.json"],
                          sorted(p.name for p in (_env.config.AUTOLABELS / "gear").iterdir()))
+        self.assertEqual({"v1": 1, "v2": 3},             # 화면은 DB 만 본다
+                         {k: v["labels"] for k, v in reads.parts_sessions()[0]["videos"].items()})
+
+    def test_longer_name_is_another_video(self):         # 부품 이름을 v1_x 로 바꾼 뒤 올린 영상은 v1_x1 이다
+        _env.make_part("gear", stems=("v1_x1",))
+        other = {k: v for k, v in self.files().items() if k.startswith("v1_x1")}
+        self.run_job(sa.start_parts_label, key("gear"), [[0, [[0.5, 0.5, 1]]]])
+        self.assertEqual(other, {k: v for k, v in self.files().items() if k.startswith("v1_x1")})
+
+    def test_renaming_the_part_while_labeling_is_an_error(self):           # '0장 완료' 로 끝나면 안 된다
+        m.sync_part("gear")
+        pid, before = reg.list_parts()["parts"][0]["id"], self.files()
+        with self.assertLogs(sa.logger, "ERROR"):
+            j = self.run_job(sa.start_parts_label, key("gear"), [[0, [[0.5, 0.5, 1]]]],
+                             meanwhile=lambda _stem: self.assertTrue(reg.update_part(pid, "cog").get("ok")))
+        self.assertEqual(("error", before), (j["stage"], self.files("cog")))
 
     def test_failed_relabel_keeps_the_old_labels(self):
         before = self.files()
@@ -221,6 +263,19 @@ class Label(unittest.TestCase):
         self.assertEqual(before, self.files())
         self.assertEqual(["boxs", "images", "labels", "shots.json"],
                          sorted(p.name for p in (_env.config.AUTOLABELS / "gear").iterdir()))
+
+    def test_labels_survive_a_failed_swap(self):
+        real = Path.replace
+
+        def replace(p, to):                              # 다른 프로그램이 박스 그림 하나를 열고 있다(윈도우)
+            if p.parent.name == "boxs":
+                raise PermissionError("in use")
+            return real(p, to)
+
+        before = self.files()
+        with mock.patch.object(Path, "replace", replace), self.assertLogs(sa.logger, "ERROR"):
+            j = self.run_job(sa.start_parts_label, key("gear"), [[0, [[0.5, 0.5, 1]]]])
+        self.assertEqual(("error", set()), (j["stage"], set(before) - set(self.files())))
 
     def test_shots_changed_while_labeling_are_kept(self):
         p = [[0.5, 0.5, 1]]
@@ -237,12 +292,36 @@ class Label(unittest.TestCase):
         items = [{"video": key("gear", v), "shots": [[0, p], [1, p]]} for v in ("v1", "v2")]
         self.run_job(sa.start_parts_label_batch, items, meanwhile=edit)
         self.assertEqual({v: {"0": p, "2": p} for v in ("v1", "v2")}, sa.load_shots())
+        self.assertEqual({"v1": [[0, p], [1, p]], "v2": [[0, p], [2, p]]}, self.used)      # v2 는 차례가 온 때의 점으로
+
+    def test_shots_missing_on_the_screen_are_kept(self):
+        p, out = [[0.5, 0.5, 1]], [[0.1, 0.1, 0]]
+        sa.save_shot(key("gear"), 2, p)                  # 다른 화면이 찍었다
+        sa.save_shot(key("gear"), 1, out)                # 제외점뿐인 프레임은 화면이 보내지 않는다
+        self.run_job(sa.start_parts_label, key("gear"), [[0, p]])
+        self.assertEqual({"v1": {"0": p, "1": out, "2": p}}, sa.load_shots())
+        self.assertEqual({"v1": [[0, p], [2, p]]}, self.used)
 
     def test_nothing_is_labeled_when_its_shots_or_video_are_gone(self):
-        for gone in (lambda _stem: sa.delete_shot(key("gear"), 0), lambda _stem: sa.delete_video(key("gear"))):
-            j = self.run_job(sa.start_parts_label, key("gear"), [[0, [[0.5, 0.5, 1]]]], meanwhile=gone)
-            self.assertEqual(("done", 0), (j["stage"], j["labels"]))
-            self.assertEqual([], [k for k in self.files() if k.startswith("v1")])
+        def retap(_stem):                                # 틀린 참조샷을 지우고 다시 찍었다. 지운 점의 라벨은 되살아나면 안 된다
+            sa.delete_shot(key("gear"), 0)
+            sa.save_shot(key("gear"), 0, [[0.8, 0.5, 1]])
+
+        for gone in (retap, lambda stem: stem == "v1" and sa.delete_video(key("gear"))):
+            items = [{"video": key("gear", v), "shots": [[0, [[0.5, 0.5, 1]]]]} for v in ("v1", "v2")]
+            j = self.run_job(sa.start_parts_label_batch, items, meanwhile=gone)
+            self.assertEqual(("done", [0, 2]), (j["stage"], [r["labels"] for r in j["results"]]))
+            self.assertEqual({"v2_00001.txt": NEW.encode(), "v2_00001.jpg": JPG}, self.files())
+
+    def test_clearing_points_keeps_the_labels(self):     # '모두 지우기' 는 점만 비운다. 만드는 중이든, 차례를 기다리든 같다
+        def clear(stem):
+            for v in ("v1", "v2"):
+                self.assertTrue(sa.save_shot(key("gear", v), 0, [])["ok"])
+
+        old = {k: v for k, v in self.files().items() if k.startswith("v2")}
+        items = [{"video": key("gear", v), "shots": [[0, [[0.5, 0.5, 1]]]]} for v in ("v1", "v2")]
+        self.run_job(sa.start_parts_label_batch, items, meanwhile=clear)
+        self.assertEqual({"v1_00001.txt": NEW.encode(), "v1_00001.jpg": JPG, **old}, self.files())
 
     def test_propagated_mask_becomes_a_yolo_label(self):
         def mask(x0, y0, x1, y1):                        # 프레임은 가로 64 · 세로 48 이다
@@ -256,11 +335,11 @@ class Label(unittest.TestCase):
         out.mkdir()
         build = types.SimpleNamespace(build_sam2_video_predictor=lambda *a, **k: sam)
         with mock.patch.dict(sys.modules, {"sam2": types.SimpleNamespace(build_sam=build), "sam2.build_sam": build}):
-            r = sa._propagate_into(key("gear"), [[0, [[0.25, 0.5, 1]]]], out, out)
+            r = sa._propagate_into(key("gear"), [[0, [[0.25, 0.5, 1]]], [9, [[0.5, 0.5, 1]]]], out, out)    # 영상은 3장이다
         self.assertEqual((1, 3), r)                      # 10px 이하 마스크와 마스크가 없는 프레임은 라벨이 없다
         self.assertEqual({"v1_00000": "0 0.367188 0.489583 0.484375 0.479167\n"},
                          {p.stem: p.read_text(encoding="utf-8") for p in out.glob("*.txt")})
-        self.assertEqual([[16.0, 24.0]], sam.add_new_points_or_box.call_args.kwargs["points"].tolist())
+        self.assertEqual([[[16.0, 24.0]]], [c.kwargs["points"].tolist() for c in sam.add_new_points_or_box.call_args_list])
 
     def test_batch_skips_missing_video(self):
         shots = [[0, [[0.5, 0.5, 1]]]]

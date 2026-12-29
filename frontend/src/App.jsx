@@ -55,7 +55,7 @@ const api = async (url, opts) => {
     if (r.ok && d) return d
     const detail = Array.isArray(d?.detail) ? d.detail.map(x => x.msg).join(', ') : d?.detail   // 422 는 배열로 온다
     return { error: d?.error || detail || `요청 실패(HTTP ${r.status})` }
-  } catch { return { error: '요청 실패' } }
+  } catch { return { error: '요청 실패', offline: true } }
 }
 // 라벨 세션 키. 라벨 생성과 학습 화면이 같은 세션을 이어 쓴다.
 const SESSION_KEY = 'parts_session_v1'
@@ -218,14 +218,23 @@ function AutoLabelView({ onPrep, active }) {
   // 탭을 고치면 그 프레임을 바로 서버 shots.json 에 남긴다.
   // 예전에는 라벨 생성을 돌릴 때만 저장돼, 탭만 고치고 나가면 새로고침에서
   // 서버 값으로 통째 교체(loadShots)되며 조용히 옛 값으로 돌아갔다.
-  const persistShot = (frame, pts) => {
-    fetch('/api/sam2/save_shot', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ video: keyOf(src), frame,
-                             points: (pts || []).map(p => [p.rx, p.ry, p.lab]) })
-    }).then(x => x.json())
-      .then(r => { if (r.error) setAlertMsg(m => m || `찍은 점을 저장하지 못했습니다: ${r.error}`) })
-      .catch(() => {})   // 통신 실패로는 화면을 막지 않는다. 다음 탭에서 다시 보낸다
+  // 끊긴 것이면 연결될 때까지 다시 보낸다. 지운 점이 서버에 남으면 라벨 생성이 그 점까지 쓴다.
+  const unsaved = useRef({})   // 영상:프레임 -> 아직 저장되지 않은 것. 그 뒤에 또 고치면 새것으로 바뀌고, 새것이 지금 점을 모두 보낸다
+  const sendShot = async (key, it) => {
+    const r = await api('/api/sam2/save_shot', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: it.body })
+    if (!r.error && unsaved.current[key] === it) delete unsaved.current[key]
+    return r
+  }
+  const persistShot = async (frame, pts) => {
+    const key = shotKey(src, frame)
+    const it = unsaved.current[key] = { body: JSON.stringify({ video: keyOf(src), frame, points: (pts || []).map(p => [p.rx, p.ry, p.lab]) }) }
+    for (let told = false; unsaved.current[key] === it; told = true) {
+      const r = await sendShot(key, it)
+      if (!r.error || unsaved.current[key] !== it) return
+      if (!told) setAlertMsg(m => m || `점을 저장하지 못했습니다: ${r.error}${r.offline ? '. 연결되면 저절로 저장하니 이 화면을 닫지 마세요.' : ''}`)
+      if (!r.offline) return
+      await new Promise(res => setTimeout(res, 3000))
+    }
   }
   const updateCurSaved = (fn) => setPtsBySrc(prev => {
     const vp = fn(prev[src] || {})
@@ -286,6 +295,7 @@ function AutoLabelView({ onPrep, active }) {
   const goShot = (i) => { setIdx(i); setActiveShot(shotKey(src, i)) }   // 그 프레임으로 이동 + (캐시 있으면) 마스크 표시
   const deleteShotFrame = async (i) => {            // 그 프레임 탭 삭제(서버 shots.json 까지 즉시 반영)
     dropMask(src, i)
+    delete unsaved.current[shotKey(src, i)]         // 다시 보내던 점이 지운 뒤에 닿으면 되살아난다
     setPtsBySrc(prev => { const vp = { ...(prev[src] || {}) }; delete vp[i]; return { ...prev, [src]: vp } })
     setActiveShot(c => c === shotKey(src, i) ? null : c)
     // 화면만 지우면 새로고침 때 서버 값으로 되살아난다.
@@ -338,6 +348,9 @@ function AutoLabelView({ onPrep, active }) {
   // 이 부품 라벨 생성: 참조샷 → SAM2 영상 전파 → 세션 폴더 누적
   const genLabel = async () => {
     if (!labelTargets.length) return
+    // 저장하지 못한 점부터 다시 보낸다. 서버가 거절한 것이면 이미 알렸으니 아래에서 보내는 점으로 만든다
+    const sent = await Promise.all(Object.entries(unsaved.current).map(([key, it]) => sendShot(key, it)))
+    if (sent.some(r => r.offline)) { setLabelStatus({ error: '요청 실패' }); return }
     // 이 부품에서 참조샷을 찍은 영상 전부를 한 번에 처리한다(예전에는 현재 영상만 했다)
     const single = labelTargets.length === 1
     const r = single
@@ -361,10 +374,10 @@ function AutoLabelView({ onPrep, active }) {
       setLabelStatus(d)
       if (!d.running) {
         clearInterval(t)
+        loadSessions()    // 새 라벨 수
+        loadShots()       // 만드는 동안 다른 화면이 고친 점. 옛 점을 들고 있으면 다시 만들 때 그 점을 덮는다
         if (d.stage === 'done') {
           if (d.session) { setSession(d.session); localStorage.setItem(SESSION_KEY, d.session) }
-          if (d.results) setLabeledMap(m => { const n = { ...m }; d.results.forEach(x => { n[x.video] = { labels: x.labels, frames: x.frames } }); return n })
-          else if (d.video) setLabeledMap(m => ({ ...m, [d.video]: { labels: d.labels, frames: d.frames } }))
           loadLabeled()   // 검수 활성 목록 갱신
           openReview()   // 라벨 생성이 끝나면 바로 검수 화면을 띄운다(눈으로 확인하는 것이 다음 단계라서)
         }

@@ -225,6 +225,7 @@ def _propagate_into(video, shots, labels_dir, boxs_dir, progress=None):
         raise RuntimeError(f"영상을 찾지 못함: {video}")
     stem = vp.stem
     fs = autolabel._frames(video)
+    shots = [s for s in shots if 0 <= int(s[0]) < len(fs)]   # 이름이 같던 옛 영상의 점이 남아 있으면 없는 프레임을 가리킨다
     cache_dir = autolabel.frames_dir_for(video)        # = autolabels/<부품>/images/<stem> (전 프레임)
     predictor = build_sam2_video_predictor(CFG, str(CKPT), device=DEV)
     h, w = _rd(fs[0]).shape[:2]
@@ -456,13 +457,15 @@ def parts_sessions():
              "total_labels": sum(v["labels"] for v in videos.values()),
              "trained": trained, "updated": ""}]
 
-def _clear_video(store, video):
-    """그 영상(stem)의 라벨·boxs 만 지우고 지운 수를 반환. 프레임 이미지(images/<stem> 캐시)는 재사용하므로 보존."""
+def _clear_video(store, video, keep=()):
+    """그 영상(stem)의 라벨·boxs 만 지우고 지운 수를 반환. 프레임 이미지(images/<stem> 캐시)는 재사용하므로 보존.
+    keep = 남길 파일 이름들."""
     n = 0
     for g in (store["labels"].glob(f"{video}_*.txt"),
               store["boxs"].glob(f"{video}_*.jpg")):
         for f in list(g):
-            f.unlink(missing_ok=True); n += 1
+            if f.name not in keep and _video_stem(f.name) == video:   # gear1 의 것을 지울 때 gear1_x1 은 다른 영상이다
+                f.unlink(missing_ok=True); n += 1
     return n
 
 # ==================== 참조샷(탭 포인트) 영속 저장/로드 ====================
@@ -492,8 +495,8 @@ def _shots_update(store, fn):
 
 def _save_shots(video, shots):
     """이 영상의 참조샷(탭 포인트)을 그 부품 shots.json 에 병합 저장.
-    shots=[[frame,[[rx,ry,lab],...]],...] (전파에 쓸 그 값). 그 영상(stem) 키만 새로 쓰고
-    부품 안 다른 영상 키는 보존한다. 저장에 실패해도 라벨은 만들려고 로그만 남긴다.
+    shots=[[frame,[[rx,ry,lab],...]],...] (화면이 보낸 점). 받은 프레임만 새로 쓰고 다른 영상과,
+    그 영상의 다른 프레임(다른 화면이 찍은 점 · 제외점뿐인 프레임)은 보존한다. 저장했으면 True. 실패해도 라벨은 만들려고 로그만 남긴다.
     라벨을 만들기 전에만 부른다. 다 만든 뒤에 쓰면 만드는 동안 찍고 지운 점이 시작할 때로 되돌아간다."""
     vp = autolabel.resolve_video(video)
     if not vp:
@@ -505,16 +508,21 @@ def _save_shots(video, shots):
     for fi, pts in (shots or []):
         frames[str(int(fi))] = [[float(rx), float(ry), int(lab)] for rx, ry, lab in pts]
     try:
-        _shots_update(store, lambda data: data.update({stem: frames}))
+        _shots_update(store, lambda data: data.update({stem: {**(data.get(stem) or {}), **frames}}))
+        return True
     except (OSError, ValueError):
         logger.exception("참조샷 저장 실패(라벨은 계속 만든다)")
 
-def _shots_gone(store, stem):
-    """그 영상의 참조샷을 사람이 모두 지웠나. 파일을 읽지 못하면 지운 것으로 보지 않는다."""
+def _shots_now(store, stem, sent):
+    """지금 shots.json 에 있는 그 영상의 참조샷을 sent 와 같은 꼴로. 부품점이 있는 프레임만. 읽지 못하면 받은 점(sent) 그대로."""
     try:
-        return not _shots_update(store, lambda data: data.get(stem))
-    except (OSError, ValueError):
-        return False
+        with _SHOTS_LOCK:
+            frames = json.loads((store["root"] / "shots.json").read_text(encoding="utf-8")).get(stem) or {}
+        return [[f, pts] for f, pts in sorted((int(k), v) for k, v in frames.items()) if any(q[2] for q in pts)]
+    except (OSError, ValueError, AttributeError):
+        return sent
+
+_NO_SHOTS = set()                  # 마지막 참조샷까지 지운 영상. 그때 만들고 있던 라벨은 버린다(_label_one)
 
 def save_shot(video, frame, points):
     """참조샷 한 프레임의 탭을 즉시 shots.json 에 저장.
@@ -595,6 +603,8 @@ def delete_shot(video, frame):
         return {"error": f"저장 실패: {e}"}
     # 참조샷이 하나도 없으면 그 라벨은 근거가 없어진다 -> 이 영상 라벨·박스 미리보기 삭제.
     # (라벨은 참조샷 여러 개가 합쳐진 전파 결과라 참조샷 1개분만 골라 지울 수는 없다)
+    if not left:
+        _NO_SHOTS.add(vp)            # 지우기 전에 적어야, 그 사이 새 라벨이 들어와도 한쪽은 지운다
     removed_labels = 0 if left else _clear_video(store, vp.stem)
     _db_sync_part(video)             # DB 참조샷·라벨 색인도 맞춘다
     logger.info(f"[delete_shot] {vp.stem} #{frame} removed={removed} labels={removed_labels}")
@@ -617,10 +627,17 @@ def load_shots():
                     out.setdefault(video, {}).update(frames)
     return out
 
-def _label_one(j, video, vp, shots, note, **state):
+def _label_one(j, video, vp, shots, saved, note, **state):
     """영상 하나 → SAM2 전파 → 그 부품 영속 저장소에 <stem>_<프레임>로 누적. (라벨수, 전체프레임수) 반환.
-    새 라벨은 _new 에 다 만든 뒤에 옛것과 바꾼다. 만들다 실패하면 옛 라벨이 그대로 남는다."""
+    새 라벨은 _new 에 다 만든 뒤에 옛것과 바꾼다. 만들다 실패하면 옛 라벨이 그대로 남는다.
+    점은 받은 shots 가 아니라 지금 저장된 것을 쓴다. 일괄 작업에서 차례를 기다리는 동안 고친 점을 따르기 위해서다.
+    받은 점을 저장하지 못했으면(saved 가 거짓) 파일에 없으므로 받은 것을 그대로 쓴다."""
     store = _store_for_part(autolabel.part_root_of(vp).name)
+    _NO_SHOTS.discard(vp)
+    if saved:
+        shots = _shots_now(store, vp.stem, shots)
+    if not shots:                              # 기다리는 동안 점을 모두 지웠다
+        return 0, 0
     new = store["root"] / "_new"
     shutil.rmtree(new, ignore_errors=True)     # 만들다 서버가 꺼졌으면 남아 있다
     for d in (store["labels"], store["boxs"], store["images"], new / "labels", new / "boxs"):
@@ -632,15 +649,19 @@ def _label_one(j, video, vp, shots, note, **state):
 
     try:
         n, tot = _propagate_into(video, shots, new / "labels", new / "boxs", progress=_prog)
-        _clear_video(store, vp.stem)           # 재탭이면 이 영상분(stem_*)만 새로(라벨·boxs)
-        for g in ("labels", "boxs"):
-            for p in list((new / g).iterdir()):
-                p.replace(store[g] / p.name)
+        made = [p for g in ("labels", "boxs") for p in (new / g).iterdir()]
+        for p in made:                         # 먼저 덮어쓴다. 옛것부터 지우면, 옮기다 멈췄을 때 둘 다 없어진다
+            p.replace(store[p.parent.name] / p.name)
+        _clear_video(store, vp.stem, keep={p.name for p in made})
         # 만드는 동안 영상이나 그 참조샷을 모두 지웠으면 라벨도 남기지 않는다(delete_video · delete_shot 과 같다).
         # 넣은 뒤에 본다. 먼저 보면, 보고 나서 넣기 전에 지운 것을 놓친다
-        if not vp.exists() or _shots_gone(store, vp.stem):
+        if not vp.exists() or vp in _NO_SHOTS:
             n = 0
             _clear_video(store, vp.stem)
+    except Exception:
+        if vp.exists() or not vp.parent.exists():   # videos 폴더째 없으면 영상을 지운 게 아니라 부품 이름을 바꾼 것이다
+            raise
+        n = tot = 0                            # 만드는 동안 영상을 지워 프레임을 못 읽었다. 일괄이면 다음 영상으로 간다
     finally:
         shutil.rmtree(new, ignore_errors=True)
         _db_sync_part(video)                   # 파일을 바꾼 직후 DB 색인 최신화(조회가 DB 라서 필수)
@@ -653,8 +674,8 @@ def _run_parts_label(job_id, session, video, shots):
         vp = autolabel.resolve_video(video)
         if not vp:
             raise RuntimeError(f"영상을 찾지 못함: {video}")
-        _save_shots(video, shots)              # 참조샷(탭 포인트) 영속 저장 → 재접속·타 브라우저 복원
-        n, tot = _label_one(j, video, vp, shots, f"{vp.stem} 라벨 생성 중")
+        saved = _save_shots(video, shots)      # 참조샷(탭 포인트) 영속 저장 → 재접속·타 브라우저 복원
+        n, tot = _label_one(j, video, vp, shots, saved, f"{vp.stem} 라벨 생성 중")
         boxs = _store_for_part(autolabel.part_root_of(vp).name)["boxs"]
         taps = [_b64(_rd(p), w=520) for p in sorted(boxs.glob(f"{vp.stem}_*.jpg"))][:6]
         j.update(stage="done", running=False, video=vp.stem, labels=n, frames=tot,
@@ -679,8 +700,8 @@ def _run_parts_label_batch(job_id, session, items):
     try:
         results = []
         total = len(items)
-        for it in items:                       # 차례가 왔을 때 쓰면, 앞 영상을 만드는 동안 고친 점이 되돌아간다
-            _save_shots(it.get("video"), it.get("shots"))
+        # 차례가 왔을 때 쓰면, 앞 영상을 만드는 동안 고친 점이 되돌아간다
+        saved = [_save_shots(it.get("video"), it.get("shots")) for it in items]
         for k, it in enumerate(items, 1):
             video, shots = it.get("video"), it.get("shots")
             if not video or not shots:
@@ -688,7 +709,7 @@ def _run_parts_label_batch(job_id, session, items):
             vp = autolabel.resolve_video(video)
             if not vp:
                 continue
-            n, tot = _label_one(j, video, vp, shots, f"{k}/{total} · {vp.stem}", done=k - 1, total=total)
+            n, tot = _label_one(j, video, vp, shots, saved[k - 1], f"{k}/{total} · {vp.stem}", done=k - 1, total=total)
             results.append({"video": vp.stem, "labels": n, "frames": tot})
         j.update(stage="done", running=False, session=PERSIST, done=total, total=total, results=results)
     except Exception as e:
