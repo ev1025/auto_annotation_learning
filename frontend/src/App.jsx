@@ -572,8 +572,8 @@ function AutoLabelView({ onPrep, active }) {
                          onChange={(e) => { const v = Math.min(Math.max(1, Math.floor(+e.target.value) || 1), count || 1); setIdx(v - 1) }} />
                   <span className="al-hint">/ {count}</span>
                 </span>
-                <button className="pb-btn" title="다음 프레임" onClick={() => setIdx(i => Math.min(i + 1, count - 1))} disabled={running}><IcChevronRight /></button>
-                <button className="pb-btn" title="10프레임 앞으로" onClick={() => setIdx(i => Math.min(i + 10, count - 1))} disabled={running}><span>10</span><IcSkipForward /></button>
+                <button className="pb-btn" title="다음 프레임" onClick={() => setIdx(i => Math.max(Math.min(i + 1, count - 1), 0))} disabled={running}><IcChevronRight /></button>
+                <button className="pb-btn" title="10프레임 앞으로" onClick={() => setIdx(i => Math.max(Math.min(i + 10, count - 1), 0))} disabled={running}><span>10</span><IcSkipForward /></button>
               </div>
              </div>
               {labelStatus?.error && <p className="fn" style={{ color: '#b91c1c', flexShrink: 0 }}>오류: {labelStatus.error}</p>}
@@ -1531,9 +1531,9 @@ function MiniLineChart({ title, data, series }) {
 // ===== 탭1: 부품 등록 (틀만 — 내부 로직 미구현) =====
 // 부품 카테고리 선택 — 드롭다운에서 항목 선택·추가·편집·삭제(세션 내, 로직 틀)
 // 카테고리 선택 + 추가·편집·삭제. 서버(categories 테이블)에 즉시 반영된다.
-// value = category_id (숫자) 또는 null
-function CategorySelect({ value, onChange }) {
-  const [cats, setCats] = useState([])                // [{id, name}]
+// value = category_id (숫자) 또는 null. cats = [{id, name}] 는 등록 화면이 갖고 이름 접두어에도 쓴다
+function CategorySelect({ value, onChange, cats, setCats }) {
+  const [listErr, setListErr] = useState('')          // 목록을 못 읽은 까닭(읽으면 비운다)
   const [open, setOpen] = useState(false)
   const [editId, setEditId] = useState(null)          // 편집 중인 항목 id
   const [draft, setDraft] = useState('')              // 편집 입력값
@@ -1542,9 +1542,11 @@ function CategorySelect({ value, onChange }) {
   const ref = useRef(null)
 
   const load = useCallback(() => {
-    fetch('/api/categories').then(r => r.json())
-      .then(d => setCats(d.categories || [])).catch(() => {})
-  }, [])
+    api('/api/categories').then(d => {
+      if (d.categories) { setCats(d.categories); setListErr('') }
+      else setListErr(`카테고리를 불러오지 못했습니다: ${d.error}`)   // 목록을 비우면 고른 카테고리의 접두어도 떨어진다
+    })
+  }, [setCats])
   useEffect(() => { load() }, [load])
   useEffect(() => {
     if (!open) return
@@ -1586,7 +1588,7 @@ function CategorySelect({ value, onChange }) {
       {open && (
         <div className="csel-pop">
           <div className="csel-list">
-            {cats.length === 0 && <div className="csel-empty">카테고리가 없습니다</div>}
+            {cats.length === 0 && !listErr && <div className="csel-empty">카테고리가 없습니다</div>}
             {cats.map(c => editId === c.id ? (
               <div className="csel-edit" key={c.id}>
                 <input autoFocus value={draft} onChange={e => setDraft(e.target.value)}
@@ -1714,10 +1716,7 @@ function RegisterPart({ editPart, onExitEdit, onSaved, onDeleted }) {
   // 그래서 신규 등록에서는 고른 카테고리를 접두어로 자동 부착한다.
   // 한글 카테고리도 접두어로 쓴다. 서버가 카테고리 이름에서 공백·특수문자를 막으므로
   // (parts_registry.valid_category) 접두어가 붙어도 부품명 규칙을 벗어나지 않는다.
-  const [cats, setCats] = useState([])
-  useEffect(() => {
-    fetch('/api/categories').then(r => r.json()).then(d => setCats(d.categories || [])).catch(() => {})
-  }, [])
+  const [cats, setCats] = useState([])      // 고르는 칸과 한 벌로 쓴다(따로 읽으면 방금 추가한 카테고리를 몰라 접두어가 안 붙는다)
   const catName = (cats.find(c => c.id === cat) || {}).name || ''
   const usePrefix = !editPart && !!catName
   const finalName = (() => {
@@ -1855,7 +1854,7 @@ function RegisterPart({ editPart, onExitEdit, onSaved, onDeleted }) {
             </div>
             <div className="reg-field">
               <span className="reg-label">부품 카테고리</span>
-              <CategorySelect value={cat} onChange={setCat} />
+              <CategorySelect value={cat} onChange={setCat} cats={cats} setCats={setCats} />
             </div>
             <div className="reg-field reg-desc-field">
               <span className="reg-label">부품 설명</span>
