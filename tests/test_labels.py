@@ -17,6 +17,9 @@ from db import migrate_from_files as m
 from db import reads
 
 
+JPG = autolabel.cv2.imencode(".jpg", np.zeros((8, 8, 3), np.uint8))[1].tobytes()
+
+
 def key(part, stem="v1"):
     return f"bell412/{part}/videos/{stem}"
 
@@ -173,10 +176,15 @@ class Label(unittest.TestCase):
         _env.make_part("gear", stems=("v1", "v2"))
         sa._BUSY["on"] = False
 
-    def run_job(self, start, *args):
-        """SAM2 전파만 대역으로 바꾸고 작업을 이 스레드에서 끝까지 돌린다."""
+    def run_job(self, start, *args, meanwhile=lambda stem: None):
+        """SAM2 전파만 대역으로 바꾸고 작업을 이 스레드에서 끝까지 돌린다. 대역은 새 라벨 하나를 쓴다.
+        meanwhile(영상) 은 그 라벨을 쓴 직후, 곧 라벨을 만드는 동안에 부른다."""
         def propagate(video, shots, labels, boxs, progress=None):
             progress("propagate", 1, 3)
+            stem = video.rsplit("/", 1)[-1]
+            (labels / f"{stem}_00001.txt").write_text("new", encoding="utf-8")
+            (boxs / f"{stem}_00001.jpg").write_bytes(JPG)
+            meanwhile(stem)
             return 2, 3
 
         with mock.patch.object(sa, "_propagate_into", propagate), \
@@ -192,11 +200,49 @@ class Label(unittest.TestCase):
             j = self.run_job(sa.start_parts_label, key("gear"), [[0, [[0.5, 0.5, 1]]]])
         self.assertEqual(("done", "v1", 2, 3, None), tuple(j[k] for k in ("stage", "video", "labels", "frames", "error")))
 
-    def test_relabel_clears_only_that_video(self):
+    def files(self):
+        """gear 의 라벨 · 박스 그림 {이름: 내용}"""
+        root = _env.config.AUTOLABELS / "gear"
+        return {p.name: p.read_bytes() for d in ("labels", "boxs") for p in (root / d).iterdir()}
+
+    def test_relabel_replaces_only_that_video(self):
+        v2 = {k: v for k, v in self.files().items() if k.startswith("v2")}
         self.run_job(sa.start_parts_label, key("gear"), [[0, [[0.5, 0.5, 1]]]])
-        for d in ("labels", "boxs"):                     # 대역은 파일을 쓰지 않으므로 남은 것은 모두 옛것이다
-            left = sorted(p.stem for p in (_env.config.AUTOLABELS / "gear" / d).iterdir())
-            self.assertEqual(["v2_00000", "v2_00001", "v2_00002"], left)
+        self.assertEqual({"v1_00001.txt": b"new", "v1_00001.jpg": JPG, **v2}, self.files())
+        self.assertEqual(["boxs", "images", "labels", "shots.json"],
+                         sorted(p.name for p in (_env.config.AUTOLABELS / "gear").iterdir()))
+
+    def test_failed_relabel_keeps_the_old_labels(self):
+        before = self.files()
+        with self.assertLogs(sa.logger, "ERROR"):
+            j = self.run_job(sa.start_parts_label, key("gear"), [[0, [[0.5, 0.5, 1]]]],
+                             meanwhile=mock.Mock(side_effect=RuntimeError("out of memory")))
+        self.assertEqual(("error", "RuntimeError: out of memory"), (j["stage"], j["error"]))
+        self.assertEqual(before, self.files())
+        self.assertEqual(["boxs", "images", "labels", "shots.json"],
+                         sorted(p.name for p in (_env.config.AUTOLABELS / "gear").iterdir()))
+
+    def test_shots_changed_while_labeling_are_kept(self):
+        p = [[0.5, 0.5, 1]]
+        for v in ("v1", "v2"):
+            for f in (0, 1):
+                sa.save_shot(key("gear", v), f, p)       # 화면은 점을 찍을 때마다 저장한다
+
+        def edit(stem):                                  # 첫 영상을 만드는 동안 두 영상의 점을 고친다
+            if stem == "v1":
+                for v in ("v1", "v2"):
+                    self.assertTrue(sa.save_shot(key("gear", v), 2, p)["ok"])
+                    self.assertTrue(sa.delete_shot(key("gear", v), 1)["removed"])
+
+        items = [{"video": key("gear", v), "shots": [[0, p], [1, p]]} for v in ("v1", "v2")]
+        self.run_job(sa.start_parts_label_batch, items, meanwhile=edit)
+        self.assertEqual({v: {"0": p, "2": p} for v in ("v1", "v2")}, sa.load_shots())
+
+    def test_nothing_is_labeled_when_its_shots_or_video_are_gone(self):
+        for gone in (lambda _stem: sa.delete_shot(key("gear"), 0), lambda _stem: sa.delete_video(key("gear"))):
+            j = self.run_job(sa.start_parts_label, key("gear"), [[0, [[0.5, 0.5, 1]]]], meanwhile=gone)
+            self.assertEqual(("done", 0), (j["stage"], j["labels"]))
+            self.assertEqual([], [k for k in self.files() if k.startswith("v1")])
 
     def test_propagated_mask_becomes_a_yolo_label(self):
         def mask(x0, y0, x1, y1):                        # 프레임은 가로 64 · 세로 48 이다

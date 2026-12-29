@@ -492,8 +492,9 @@ def _shots_update(store, fn):
 
 def _save_shots(video, shots):
     """이 영상의 참조샷(탭 포인트)을 그 부품 shots.json 에 병합 저장.
-    shots=[[frame,[[rx,ry,lab],...]],...] (전파에 쓴 그 값). 그 영상(stem) 키만 새로 쓰고
-    부품 안 다른 영상 키는 보존한다. 저장에 실패해도 이미 만든 라벨은 살리려고 로그만 남긴다."""
+    shots=[[frame,[[rx,ry,lab],...]],...] (전파에 쓸 그 값). 그 영상(stem) 키만 새로 쓰고
+    부품 안 다른 영상 키는 보존한다. 저장에 실패해도 라벨은 만들려고 로그만 남긴다.
+    라벨을 만들기 전에만 부른다. 다 만든 뒤에 쓰면 만드는 동안 찍고 지운 점이 시작할 때로 되돌아간다."""
     vp = autolabel.resolve_video(video)
     if not vp:
         return
@@ -506,7 +507,14 @@ def _save_shots(video, shots):
     try:
         _shots_update(store, lambda data: data.update({stem: frames}))
     except (OSError, ValueError):
-        logger.exception("참조샷 저장 실패(라벨은 그대로 둔다)")
+        logger.exception("참조샷 저장 실패(라벨은 계속 만든다)")
+
+def _shots_gone(store, stem):
+    """그 영상의 참조샷을 사람이 모두 지웠나. 파일을 읽지 못하면 지운 것으로 보지 않는다."""
+    try:
+        return not _shots_update(store, lambda data: data.get(stem))
+    except (OSError, ValueError):
+        return False
 
 def save_shot(video, frame, points):
     """참조샷 한 프레임의 탭을 즉시 shots.json 에 저장.
@@ -610,20 +618,32 @@ def load_shots():
     return out
 
 def _label_one(j, video, vp, shots, note, **state):
-    """영상 하나 → SAM2 전파 → 그 부품 영속 저장소에 <stem>_<프레임>로 누적. (라벨수, 전체프레임수) 반환."""
+    """영상 하나 → SAM2 전파 → 그 부품 영속 저장소에 <stem>_<프레임>로 누적. (라벨수, 전체프레임수) 반환.
+    새 라벨은 _new 에 다 만든 뒤에 옛것과 바꾼다. 만들다 실패하면 옛 라벨이 그대로 남는다."""
     store = _store_for_part(autolabel.part_root_of(vp).name)
-    pl, boxs = store["labels"], store["boxs"]
-    for d in (pl, boxs, store["images"]):
+    new = store["root"] / "_new"
+    shutil.rmtree(new, ignore_errors=True)     # 만들다 서버가 꺼졌으면 남아 있다
+    for d in (store["labels"], store["boxs"], store["images"], new / "labels", new / "boxs"):
         d.mkdir(parents=True, exist_ok=True)
     j.update(stage="propagate", note=note, prog_done=0, prog_total=0, prog_step="propagate", **state)
 
     def _prog(step, done, total):   # 화면에 tqdm 처럼 개수를 보여준다
         j.update(prog_step=step, prog_done=done, prog_total=total)
 
-    _clear_video(store, vp.stem)               # 재탭이면 이 영상분(stem_*)만 새로(라벨·boxs)
-    n, tot = _propagate_into(video, shots, pl, boxs, progress=_prog)
-    _save_shots(video, shots)                  # 참조샷(탭 포인트) 영속 저장 → 재접속·타 브라우저 복원
-    _db_sync_part(video)                       # 파일에 쓴 직후 DB 색인 최신화(조회가 DB 라서 필수)
+    try:
+        n, tot = _propagate_into(video, shots, new / "labels", new / "boxs", progress=_prog)
+        _clear_video(store, vp.stem)           # 재탭이면 이 영상분(stem_*)만 새로(라벨·boxs)
+        for g in ("labels", "boxs"):
+            for p in list((new / g).iterdir()):
+                p.replace(store[g] / p.name)
+        # 만드는 동안 영상이나 그 참조샷을 모두 지웠으면 라벨도 남기지 않는다(delete_video · delete_shot 과 같다).
+        # 넣은 뒤에 본다. 먼저 보면, 보고 나서 넣기 전에 지운 것을 놓친다
+        if not vp.exists() or _shots_gone(store, vp.stem):
+            n = 0
+            _clear_video(store, vp.stem)
+    finally:
+        shutil.rmtree(new, ignore_errors=True)
+        _db_sync_part(video)                   # 파일을 바꾼 직후 DB 색인 최신화(조회가 DB 라서 필수)
     return n, tot
 
 def _run_parts_label(job_id, session, video, shots):
@@ -633,6 +653,7 @@ def _run_parts_label(job_id, session, video, shots):
         vp = autolabel.resolve_video(video)
         if not vp:
             raise RuntimeError(f"영상을 찾지 못함: {video}")
+        _save_shots(video, shots)              # 참조샷(탭 포인트) 영속 저장 → 재접속·타 브라우저 복원
         n, tot = _label_one(j, video, vp, shots, f"{vp.stem} 라벨 생성 중")
         boxs = _store_for_part(autolabel.part_root_of(vp).name)["boxs"]
         taps = [_b64(_rd(p), w=520) for p in sorted(boxs.glob(f"{vp.stem}_*.jpg"))][:6]
@@ -658,6 +679,8 @@ def _run_parts_label_batch(job_id, session, items):
     try:
         results = []
         total = len(items)
+        for it in items:                       # 차례가 왔을 때 쓰면, 앞 영상을 만드는 동안 고친 점이 되돌아간다
+            _save_shots(it.get("video"), it.get("shots"))
         for k, it in enumerate(items, 1):
             video, shots = it.get("video"), it.get("shots")
             if not video or not shots:
