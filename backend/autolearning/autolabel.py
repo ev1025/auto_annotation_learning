@@ -88,6 +88,13 @@ def cache_dir_of(vp):
     _frame_cache 폐지: autolabels/images 가 프레임(전 프레임) 저장소를 겸한다(SAM2 init_state·스크럽·학습이미지 공용)."""
     return AUTOLABELS / part_root_of(vp).name / "images" / vp.stem
 
+USED_NAMES = AUTOLABELS / "_used"      # 지운 영상의 이름(이름마다 빈 파일 하나)
+
+def retire_name(stem):
+    """지울 영상의 이름을 적어 둔다. 새로 올린 영상이 이 이름을 다시 쓰면, 열어 둔 화면에 남은 점과 만들고 있던 라벨이 그 영상에 붙는다."""
+    USED_NAMES.mkdir(parents=True, exist_ok=True)
+    (USED_NAMES / stem).touch()
+
 def resolve_video(src):
     """src → 실제 영상 Path. 부품경로 기반 유니크 식별(같은 stem 이 다른 부품에 있어도 안 꼬임).
     허용 형태:
@@ -152,9 +159,6 @@ def _extract(vp, dest, on_progress=None):
     dest 에 프레임이 한 장이라도 있으면 다 자른 것으로 본다. 그래서 <dest>.part 에 자르고, 다 자른 뒤에 이름을 바꾼다.
     on_progress(뽑은수, 목표수): 등록 화면이 % 를 보여줄 수 있게 중간 보고(선택).
     """
-    def stamp():
-        return vp.stat().st_mtime_ns if vp.exists() else None
-
     if _cached_frames(dest):
         return _cached_frames(dest)
     with _CUT_LOCK:
@@ -163,7 +167,6 @@ def _extract(vp, dest, on_progress=None):
         tmp = dest.with_name(dest.name + ".part")
         shutil.rmtree(tmp, ignore_errors=True)        # 자르다 끊겼으면 남아 있다
         tmp.mkdir(parents=True)
-        made = stamp()
         cap = cv2.VideoCapture(str(vp))
         total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
         stride = max(1, total // TARGET_FRAMES) if total else 1
@@ -183,8 +186,7 @@ def _extract(vp, dest, on_progress=None):
                     on_progress(out, goal)
             i += 1
         cap.release()
-        # 자르는 사이에 영상을 지웠거나, 지우고 같은 번호로 다시 올렸으면 옛 영상의 프레임이다
-        if out and stamp() == made:
+        if out and vp.exists():                       # 자르는 사이에 지운 영상의 프레임은 남기지 않는다
             shutil.rmtree(dest, ignore_errors=True)   # 빈 폴더가 있으면 윈도우에서 이름을 못 바꾼다
             tmp.rename(dest)
         else:

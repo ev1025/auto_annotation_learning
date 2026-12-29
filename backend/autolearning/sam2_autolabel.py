@@ -2085,6 +2085,7 @@ def delete_video(src):
     part = part_root.name
 
     # 1) 원본 영상 삭제
+    autolabel.retire_name(stem)
     if vp.exists():
         vp.unlink()
 

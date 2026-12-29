@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """프레임 자르기 · 라벨 저장소 · 참조샷(shots.json) · 라벨 생성 · 영상 삭제."""
 import json
-import os
 import sys
 import threading
 import types
@@ -79,14 +78,9 @@ class Frames(unittest.TestCase):
             self.cut()
         self.assertFalse(autolabel._source_info(self.vp)["ready"])
 
-    def test_frames_of_a_replaced_or_deleted_video_are_dropped(self):
-        def replace():                                   # 지우고 바로 다시 올리면 같은 번호를 받는다
-            self.vp.write_bytes(b"another video")
-            os.utime(self.vp, (1, 1))
-
-        for change in (replace, self.vp.unlink):
-            self.assertEqual([], self.cut(3, change))
-            self.assertEqual([], autolabel._cached_frames(self.dest))
+    def test_frames_of_a_deleted_video_are_dropped(self):
+        self.assertEqual([], self.cut(3, self.vp.unlink))
+        self.assertEqual([], autolabel._cached_frames(self.dest))
         self.assertNotIn("v1.part", self.left())
 
     def test_delete_video_takes_the_unfinished_cut_with_it(self):

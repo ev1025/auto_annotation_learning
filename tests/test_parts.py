@@ -247,6 +247,19 @@ class UploadVideo(Base):
         for part, video in (("gear", "gear2"), ("ax1", "ax12")):
             self.assertEqual(video, reg.upload_video(self.part(part)["id"], "a.mp4", b"x")["video"])
 
+    def test_deleted_name_is_not_used_again(self, _worker):  # 열어 둔 화면의 옛 점과 만들던 라벨이 새 영상에 붙지 않게
+        def upload():
+            return reg.upload_video(pid, "a.mp4", b"x")["video"]
+
+        pid = self.part("gear")["id"]
+        _env.make_part("gear", stems=("gear1",))         # 이 규칙이 생기기 전에 올린 영상
+        reg.dbsync.sync_part("gear")
+        self.assertTrue(reg.delete_part_video(pid, "gear1")["ok"])
+        self.assertEqual("gear2", upload())
+        reg.delete_part(pid)                             # 부품째 지우고 같은 이름으로 다시 등록해도 같다
+        pid = self.part("gear")["id"]
+        self.assertEqual("gear3", upload())
+
     def test_failed_write_leaves_nothing(self, _worker):
         pid = self.part("gear")["id"]
         with mock.patch.object(Path, "write_bytes", side_effect=OSError("disk full")):
