@@ -325,6 +325,8 @@ def _job_file(jid):
 
 def job_status(jid):
     """부모가 보는 상태. 자식 프로세스가 쓴 파일이 있으면 그것이 최신이다."""
+    if not re.fullmatch(r"[0-9a-f]{8}", str(jid)):      # 주소로 들어온 값이라 다른 .json 을 가리킬 수 있다
+        return {"error": "unknown job"}
     f = _job_file(jid)
     if f.exists():
         try:
@@ -1438,15 +1440,26 @@ def start_multiclass(session, epochs, only_classes=None, augment=False):
     live = _running_child()
     if live:
         return {"error": f"이미 실행 중입니다(job {live.get('job')})."}
+    epochs = int(epochs or EPOCHS)
+    only_classes = list(only_classes) if only_classes else None
     with _LOCK:
         if _BUSY["on"]:
             return {"error": "이미 실행 중입니다."}
         _BUSY["on"] = True
+    try:
+        return _spawn_multiclass(epochs, only_classes, augment)
+    except Exception as e:   # noqa: BLE001 - 여기서 실패하면 잠금을 풀 _reap 이 없다
+        _BUSY["on"] = False
+        logger.exception("학습 시작 실패")
+        return {"error": f"작업을 시작하지 못했습니다: {type(e).__name__}: {e}"}
+
+
+def _spawn_multiclass(epochs, only_classes, augment):
     session = PERSIST                              # 단일 영속 세션(입력=부품폴더, 출력=results/parts/autolabel)
     jid = uuid.uuid4().hex[:8]
     JOBS_DIR.mkdir(parents=True, exist_ok=True)
-    spec = {"job": jid, "session": session, "epochs": int(epochs or EPOCHS),
-            "classes": list(only_classes) if only_classes else None,
+    spec = {"job": jid, "session": session, "epochs": epochs,
+            "classes": only_classes,
             "augment": bool(augment), "job_file": str(_job_file(jid))}
     spec_f = JOBS_DIR / (jid + ".spec.json")
     spec_f.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
@@ -1454,15 +1467,21 @@ def start_multiclass(session, epochs, only_classes=None, augment=False):
         {"stage": "start", "running": True, "error": None, "log": [], "curve": []},
         ensure_ascii=False), encoding="utf-8")
     runner = Path(__file__).resolve().parent / "train_proc.py"
-    log_f = open(JOBS_DIR / (jid + ".out"), "wb")
-    proc = subprocess.Popen([sys.executable, str(runner), str(spec_f)],
-                            cwd=str(config.BASE_DIR), stdout=log_f, stderr=log_f)
-    (JOBS_DIR / "running.json").write_text(
-        json.dumps({"job": jid, "pid": proc.pid}), encoding="utf-8")
-    _PROC[jid] = proc
-    JOBS[jid] = {"stage": "start", "running": True, "error": None, "log": [], "curve": []}
-    _ACTIVE.update(job=jid, kind="multiclass", session=session)
-    threading.Thread(target=_reap, args=(jid, proc), daemon=True).start()
+    with open(JOBS_DIR / (jid + ".out"), "wb") as log_f:
+        proc = subprocess.Popen([sys.executable, str(runner), str(spec_f)],
+                                cwd=str(config.BASE_DIR), stdout=log_f, stderr=log_f)
+    try:
+        (JOBS_DIR / "running.json").write_text(
+            json.dumps({"job": jid, "pid": proc.pid}), encoding="utf-8")
+        _PROC[jid] = proc
+        JOBS[jid] = {"stage": "start", "running": True, "error": None, "log": [], "curve": []}
+        _ACTIVE.update(job=jid, kind="multiclass", session=session)
+        threading.Thread(target=_reap, args=(jid, proc), daemon=True).start()
+    except Exception:                              # 지켜볼 _reap 이 없는 자식을 남기지 않는다
+        proc.kill()
+        proc.wait()
+        (JOBS_DIR / "running.json").unlink(missing_ok=True)
+        raise
     logger.info(f"[multiclass:{jid}] 학습 프로세스 시작 pid={proc.pid}")
     return {"job": jid}
 
@@ -1530,6 +1549,17 @@ def _run_dirs():
         return []
     ds = [d for d in RESULTS.iterdir() if d.is_dir() and _RUN_RE.match(d.name) and (d / "meta.json").exists()]
     return sorted(ds, key=lambda d: d.name, reverse=True)
+
+def _run_dir(runid):
+    """밖에서 받은 run id 의 폴더. run 이 아니면 None.
+
+    경로로 이어 붙이지 않고 실제 폴더 이름과 맞춰 본다. '..' 나 'autolabels' 는 물론,
+    윈도우가 같은 폴더로 여는 '<run>.' 같은 변형으로 서비스 모델 보호를 비껴가는 것도 막힌다.
+    이름이 규약(_RUN_RE) 밖이어도 meta.json 이 있으면 화면 목록에 나오므로 run 으로 본다."""
+    for d in RESULTS.glob("*"):
+        if d.name == str(runid) and d.is_dir() and (_RUN_RE.fullmatch(d.name) or (d / "meta.json").exists()):
+            return d
+    return None
 
 def _run_meta(runid):
     mp = RESULTS / str(runid) / "meta.json"
@@ -1623,7 +1653,7 @@ def model_pin(runid, keep=None, alias=None):
     별칭은 "8월 기준", "톤매핑 실험" 처럼 사람이 알아볼 이름을 붙이는 칸이다.
     """
     runid = str(runid or "")
-    if not runid or not _run_meta(runid):
+    if not _run_dir(runid) or not _run_meta(runid):
         return {"error": "없는 모델입니다: " + runid}
     f = _pin_file(runid)
     cur = {}
@@ -1704,7 +1734,7 @@ def apply_model(session=None):
     session 은 run id(results/<시각>)여야 한다. 프론트가 평가 중인 run 을 명시해서 보낸다.
     유효한 run id 가 아니면 최신 run 으로 폴백하지만, 그 경우 평가 중에 끝난 다른 학습이
     올라갈 수 있어 경고를 남긴다."""
-    runid = session if _run_meta(session) else _latest_run()
+    runid = session if _run_dir(session) and _run_meta(session) else _latest_run()
     if session and runid != session:
         logger.warning(f"[apply] run id 가 아닌 값({session}) -> 최신 run({runid}) 으로 폴백")
     if not runid:
@@ -1715,7 +1745,7 @@ def apply_model(session=None):
 
 def rollback_to(model_id):
     """선택형 롤백: 과거 run(model_id=<시각>)을 서비스로 지정."""
-    m = _run_meta(model_id)
+    m = _run_meta(model_id) if _run_dir(model_id) else None
     if not m:
         return {"error": "해당 버전이 없습니다."}
     _set_served(model_id)
@@ -1733,9 +1763,9 @@ def _run_compare(job_id, session, base_model_id=None):
     """신규 모델 vs 기존(서비스) 모델을 같은 테스트 영상에 돌려 '정답 클래스 검출률'(인식률) 비교.
     기존 부품(망각 여부)/신규 부품 성능을 분리 집계하고 적용·롤백을 권장한다."""
     j = JOBS[job_id]
-    session = _latest_run()                        # 신규 모델 = 방금 학습한 최신 run(results/<시각>)
-    logger.info(f"[compare:{job_id}] 시작 (session={session})")
     try:
+        session = _latest_run()                    # 신규 모델 = 방금 학습한 최신 run(results/<시각>)
+        logger.info(f"[compare:{job_id}] 시작 (session={session})")
         sys.path.insert(0, str(config.BASE_DIR / "scripts" / "experiments"))
         import build_multiclass as bm
         from ultralytics import YOLO
@@ -1900,26 +1930,19 @@ def _run_compare(job_id, session, base_model_id=None):
         gc.collect(); torch.cuda.empty_cache()
 
 def start_compare(session, base_model_id=None):
-    with _LOCK:
-        if _BUSY["on"]:
-            return {"error": "이미 실행 중입니다. 끝난 뒤 다시 시도하세요."}
-        if not session:
-            return {"error": "세션이 없습니다."}
-        _BUSY["on"] = True
-    jid = uuid.uuid4().hex[:8]
-    JOBS[jid] = {"stage": "compare", "running": True, "error": None}
-    _ACTIVE.update(job=jid, kind="compare", session=session)
-    threading.Thread(target=_run_compare, args=(jid, session, base_model_id or None), daemon=True).start()
-    return {"job": jid}
+    if not session:
+        return {"error": "세션이 없습니다."}
+    return start_job(_run_compare, session, base_model_id or None,
+                     active={"kind": "compare", "session": session}, stage="compare")
 
 def delete_model(model_id):
     """버전(run=<시각>) 폴더 삭제. 현재 서비스 중인 run 은 삭제 금지."""
     if not model_id:
         return {"error": "model_id 없음"}
-    if _served_runid() == model_id:
+    if _served_runid() == str(model_id):
         return {"error": "현재 서비스 중인 모델은 삭제할 수 없습니다. 먼저 다른 버전으로 롤백하세요."}
-    d = RESULTS / str(model_id)
-    if _run_meta(model_id) is None and not d.exists():
+    d = _run_dir(model_id)
+    if not d:
         return {"error": "해당 버전이 없습니다."}
     shutil.rmtree(d, ignore_errors=True)
     _db_sync_runs()          # DB(train_runs)에서도 지운다. 목록(/api/sam2/models)은 DB 를 읽는다
