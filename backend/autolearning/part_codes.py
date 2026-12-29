@@ -11,15 +11,17 @@
 
 규칙
   - 코드는 1부터, **추가만** 한다(append-only). 부품을 지워도 그 번호는 재사용하지 않는다.
-  - 원천 파일: data/bell412/parts/part_codes.json  {"부품명": 코드}
-  - 파일이 없으면 부품 폴더를 훑어 새로 만든다. 있으면 그 값이 원천이고 절대 바꾸지 않는다.
+  - 원천은 DB(parts.code)다. data/bell412/parts/part_codes.json {"부품명": 코드} 은 그 사본이고,
+    DB 를 못 읽을 때만 대신 쓴다. 사본도 없으면 부품 폴더를 훑어 새로 만든다.
+  - 지금까지 나간 가장 큰 번호는 같은 폴더의 last_code.txt 에 남긴다. 부품을 지우면 DB 와 사본에서는
+    번호가 사라지므로, 이 기록이 있어야 다음 번호가 되돌아가지 않는다.
   - 파일은 기기 간 공유 대상이다(로컬·토르가 같아야 클라이언트 매핑이 일치한다).
 
 사용
-  from part_codes import code_of, ensure, table
-  ensure(["a_test", "medicine"])      # 없으면 코드 부여(등록 시 호출)
-  code_of("medicine")                 # -> 36
+  from part_codes import export_from_db, last_code, table
   table()                             # -> {"medicine": 36, ...}
+  last_code()                         # 지금까지 나간 가장 큰 번호(새 번호는 이보다 크게)
+  export_from_db()                    # DB -> json 사본(부품 등록·개명·삭제 뒤 호출)
 
 CLI
   python backend/autolearning/part_codes.py            # 표 출력
@@ -36,9 +38,10 @@ except ImportError:   # 단독 실행(CLI)
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
     import config
 
-PARTS_DIR = config.DATA_DIR / "bell412"
+PARTS_DIR = config.PARTS_ROOT
 CODES_FILE = PARTS_DIR / "parts" / "part_codes.json"
-_LOCK = threading.Lock()
+LAST_FILE = PARTS_DIR / "parts" / "last_code.txt"
+_LOCK = threading.RLock()   # _write 가 쥔 채로 last_code 를 부른다
 
 
 def _seed() -> dict[str, int]:
@@ -92,8 +95,26 @@ def table() -> dict[str, int]:
         return t
 
 
+def last_code() -> int:
+    """지금까지 나간 가장 큰 번호(지운 부품 포함). 지난 기록과 json 사본 중 큰 값, 둘 다 없으면 0."""
+    last = 0
+    with _LOCK:
+        for f, top in ((LAST_FILE, int), (CODES_FILE, lambda s: max(map(int, json.loads(s).values()), default=0))):
+            try:
+                last = max(last, top(f.read_text(encoding="utf-8")))
+            except FileNotFoundError:
+                pass
+            except Exception as e:   # noqa: BLE001 - 깨진 기록이 부품 등록을 막지 않게
+                print(f"[part_codes] {f.name} 읽기 실패: {type(e).__name__}: {e}", flush=True)
+    return last
+
+
 def _write(t: dict[str, int]) -> None:
     CODES_FILE.parent.mkdir(parents=True, exist_ok=True)
+    try:                                             # 옛 json 을 덮기 전에 남겨야 지운 번호를 잃지 않는다
+        LAST_FILE.write_text(str(max([last_code(), *t.values()])), encoding="utf-8")
+    except OSError as e:
+        print(f"[part_codes] {LAST_FILE.name} 쓰기 실패: {type(e).__name__}: {e}", flush=True)
     CODES_FILE.write_text(json.dumps(t, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
 
 
@@ -102,36 +123,13 @@ def ensure(names) -> dict[str, int]:
     t = table()
     new = [n for n in dict.fromkeys(names) if n and n not in t]
     if new:
-        nxt = max(t.values(), default=0) + 1
+        nxt = max([last_code(), *t.values()]) + 1
         for n in sorted(new):
             t[n] = nxt
             nxt += 1
         with _LOCK:
             _write(t)
     return t
-
-
-def code_of(name) -> int | None:
-    """부품 코드. 없으면 None(응답에서 null 로 나가고, 이름으로 판별하면 된다)."""
-    return table().get(name)
-
-
-def codes_for_names(model_names: dict) -> dict[int, int | None]:
-    """모델 클래스 인덱스 -> 전역 코드(없는 부품은 코드 부여). 학습·적용 쪽에서 쓴다."""
-    t = ensure(list(model_names.values()))
-    return {int(i): t.get(n) for i, n in model_names.items()}
-
-
-def map_names(model_names: dict) -> dict[int, int | None]:
-    """읽기 전용 매핑. 추론서버처럼 코드표를 만들 권한이 없는 쪽에서 쓴다.
-
-    추론 컨테이너에는 data 볼륨이 없어 코드표 파일이 안 보인다. 그때 ensure() 를 부르면
-    빈 표에서 1,2... 로 새로 매겨 실제 코드와 어긋난다(실제로 그런 사고가 났다).
-    그래서 여기서는 파일이 없으면 조용히 None 을 준다."""
-    if not CODES_FILE.exists():
-        return {int(i): None for i in model_names}
-    t = table()
-    return {int(i): t.get(n) for i, n in model_names.items()}
 
 
 def _sync_from_folders() -> dict[str, int]:

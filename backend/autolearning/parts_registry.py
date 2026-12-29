@@ -29,14 +29,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # backend (db 패
 
 import config
 import autolabel
+import part_codes
 from db import migrate_from_files as dbsync
 from sqlalchemy import func
+from sqlalchemy.exc import DBAPIError
 
 from db.models import Category, Part, PartVideo
 from db.session import SessionLocal, abspath, rel
 
-PARTS_ROOT = config.DATA_DIR / "bell412"
-VIDEO_EXT = {".mp4", ".mov", ".avi", ".mkv"}
+PARTS_ROOT = config.PARTS_ROOT
+VIDEO_EXT = config.VIDEO_EXT
 MODEL3D_EXT = {".glb", ".gltf", ".obj", ".stl", ".ply", ".fbx"}
 # 폴더명 겸 YOLO 클래스명. 한글(가-힣)도 허용한다.
 # 막는 것은 경로 구분자·공백·점이다.
@@ -48,6 +50,8 @@ MODEL3D_EXT = {".glb", ".gltf", ".obj", ".stl", ".ply", ".fbx"}
 NAME_RE = re.compile(r"^[A-Za-z0-9가-힣][A-Za-z0-9가-힣_\-]{0,63}$")
 
 JOBS: dict[str, dict] = {}   # 프레임 추출 진행상태 (job_id -> dict)
+_VIDEO_LOCK = threading.Lock()   # 영상 번호 고르기(동시에 올려도 번호가 겹치지 않게)
+_RENAME_LOCK = threading.Lock()  # 부품 수정(겹치면 한쪽의 되돌리기 · 재동기화가 다른 쪽 결과를 되돌린다)
 
 
 # ---------- 공용 ----------
@@ -156,7 +160,7 @@ def list_parts() -> dict:
 def _next_code(s) -> int:
     """다음 부품 번호. 지운 번호는 재사용하지 않는다(클라이언트 매핑이 어긋나지 않게)."""
     cur = s.query(func.max(Part.code)).scalar()
-    return int(cur or 0) + 1
+    return max(int(cur or 0), part_codes.last_code()) + 1
 
 
 def create_part(name: str, category_id=None, description: str = "", code=None) -> dict:
@@ -202,44 +206,37 @@ def _export_codes() -> None:
     그래서 부품을 만들 때뿐 아니라 이름을 바꾸거나 지울 때도 반드시 다시 내보낸다.
     """
     try:
-        import part_codes                              # noqa: PLC0415
         part_codes.export_from_db()
     except Exception as e:                             # noqa: BLE001 - 등록·수정 자체를 막지 않는다
         print(f"[part_codes] json 내보내기 실패: {type(e).__name__}: {e}", flush=True)
 
 
 def update_part(pid: int, name=None, category_id="keep", description=None) -> dict:
-    """이름·카테고리·설명 수정. 이름 변경은 폴더도 함께 옮긴다(경로가 DB 에 들어있으므로 재동기화)."""
+    """이름·카테고리·설명 수정. 이름 변경은 폴더도 함께 옮긴다(경로가 DB 에 들어있으므로 재동기화).
+
+    검사를 모두 끝낸 뒤에 옮기고, 옮기는 중이나 DB 저장에서 실패하면 옮긴 것을 거꾸로 되돌린다."""
+    with _RENAME_LOCK:
+        return _update_part(pid, name, category_id, description)
+
+
+def _update_part(pid: int, name, category_id, description) -> dict:
     with SessionLocal() as s:
         p = s.get(Part, pid)
         if not p:
             return _err("없는 부품입니다.")
-        if name and name.strip() != p.name:
-            new = name.strip()
+        old = p.name
+        new = name.strip() if name else old
+        if new != old:
             if not valid_name(new):
                 return _err("부품 이름은 한글·영문·숫자·_·- 만 쓸 수 있습니다(공백·/ 는 안 됩니다).")
             if s.query(Part).filter(Part.name == new, Part.id != pid).first():
                 return _err(f"이미 등록된 부품입니다: {new}")
-            old_dir, new_dir = PARTS_ROOT / p.name, PARTS_ROOT / new
-            if new_dir.exists():
-                return _err(f"같은 이름의 폴더가 이미 있습니다: {rel(new_dir)}")
-            old_lbl = autolabel.AUTOLABELS / p.name
-            if old_dir.exists():
-                shutil.move(str(old_dir), str(new_dir))
-            if old_lbl.exists():                     # 라벨·프레임 저장소도 같이 이동
-                shutil.move(str(old_lbl), str(autolabel.AUTOLABELS / new))
-            try:
-                _fileserver_rename(p.name, new, p.model_3d_path)
-            except Exception as e:               # 파일 서버 문제로 이름 변경이 막히면 안 된다
-                print(f"[파일서버] {p.name} -> {new} 3D 이름변경 실패: {type(e).__name__}: {e}", flush=True)
-            if p.model_3d_path:                  # <부품>/3d/<부품명>.glb 도 새 이름으로
-                ext = Path(p.model_3d_path).suffix.lower()
-                old3d = new_dir / "3d" / f"{p.name}{ext}"      # 폴더는 이미 새 이름으로 옮겨졌다
-                new3d = new_dir / "3d" / f"{new}{ext}"
-                if old3d.exists():
-                    old3d.replace(new3d)
-                p.model_3d_path = rel(new3d)
-            p.name, p.folder = new, rel(new_dir)
+            new_dir = PARTS_ROOT / new
+            moves = [(PARTS_ROOT / old, new_dir),
+                     (autolabel.AUTOLABELS / old, autolabel.AUTOLABELS / new)]   # 라벨·프레임 저장소도 같이 이동
+            for _, dst in moves:
+                if dst.exists():
+                    return _err(f"같은 이름의 폴더가 이미 있습니다: {rel(dst)}")
         if category_id != "keep":
             cid = int(category_id) if category_id not in (None, "", "null") else None
             if cid is not None and not s.get(Category, cid):
@@ -247,16 +244,46 @@ def update_part(pid: int, name=None, category_id="keep", description=None) -> di
             p.category_id = cid
         if description is not None:
             p.description = description.strip() or None
-        s.commit()
-        nm = p.name
+        stored, undo = p.model_3d_path, []
+        try:
+            if new != old:
+                for src, dst in moves:
+                    if src.exists():
+                        src.rename(dst)          # shutil.move 는 막히면 복사로 넘어가 반쯤 옮긴 상태를 남긴다
+                        undo.append(lambda src=src, dst=dst: dst.rename(src))
+                try:
+                    if _fileserver_rename(old, new, stored):
+                        undo.append(lambda: _fileserver_rename(new, old, stored))
+                except Exception as e:           # 파일 서버 문제로 이름 변경이 막히면 안 된다
+                    print(f"[파일서버] {old} -> {new} 3D 이름변경 실패: {type(e).__name__}: {e}", flush=True)
+                if stored:                       # <부품>/3d/<부품명>.glb 도 새 이름으로
+                    ext = Path(stored).suffix.lower()
+                    old3d = new_dir / "3d" / f"{old}{ext}"         # 폴더는 이미 새 이름으로 옮겨졌다
+                    new3d = new_dir / "3d" / f"{new}{ext}"
+                    if old3d.exists():
+                        old3d.replace(new3d)
+                        undo.append(lambda: new3d.replace(old3d))
+                    p.model_3d_path = rel(new3d)
+                p.name, p.folder = new, rel(new_dir)
+            s.commit()
+        except Exception as e:                   # noqa: BLE001
+            for back in reversed(undo):
+                try:
+                    back()
+                except Exception as e2:          # noqa: BLE001 - 하나가 안 돼도 나머지는 되돌린다
+                    print(f"[부품] {old} 이름변경 되돌리기 실패: {type(e2).__name__}: {e2}", flush=True)
+            if new == old or isinstance(e, DBAPIError):      # DB 장애는 다른 요청처럼 공통 503 으로
+                raise
+            return _err(f"이름을 바꾸지 못했습니다: {type(e).__name__}: {str(e)[:200]}")
     autolabel._videos(force=True)          # 영상 인덱스 캐시 무효화(이름 바뀐 경우)
-    dbsync.sync_part(nm)                   # 이동된 경로로 영상·프레임 행 재동기화
+    dbsync.sync_part(new)                  # 이동된 경로로 영상·프레임 행 재동기화
     _export_codes()                        # 바뀐 이름을 코드표에도 반영(안 하면 그 부품 학습이 막힌다)
-    return {"ok": True, "id": pid, "name": nm}
+    return {"ok": True, "id": pid, "name": new}
 
 
 def delete_part(pid: int) -> dict:
-    """부품 삭제. 영상·프레임·라벨 폴더를 바로 지운다. DB 행은 CASCADE 로 함께 삭제."""
+    """부품 삭제. 영상·프레임·라벨 폴더를 바로 지운다. DB 행은 CASCADE 로 함께 삭제.
+    다 못 지운 폴더가 있으면 응답 left 에 그 경로를 담는다."""
     with SessionLocal() as s:
         p = s.get(Part, pid)
         if not p:
@@ -267,11 +294,15 @@ def delete_part(pid: int) -> dict:
         _fileserver_delete(name, stored)
     except Exception as e:
         print(f"[파일서버] {name} 3D 삭제 실패: {type(e).__name__}: {e}", flush=True)
+    left = []
     for d in (PARTS_ROOT / name, autolabel.AUTOLABELS / name):
         shutil.rmtree(d, ignore_errors=True)
+        if d.exists():                     # 윈도우에서 열려 있는 파일 등
+            left.append(rel(d))
+            print(f"[부품] {name} 삭제 뒤 폴더가 남았다: {left[-1]}", flush=True)
     autolabel._videos(force=True)
     _export_codes()                        # 지운 부품이 코드표에 남지 않게
-    return {"ok": True, "name": name}
+    return {"ok": True, "name": name, **({"left": left} if left else {})}
 
 
 # ---------- 파일 업로드 ----------
@@ -356,12 +387,19 @@ def upload_model3d(pid: int, filename: str, data: bytes) -> dict:
         d.mkdir(parents=True, exist_ok=True)
         fp = d / f"{p.name}{Path(fn).suffix.lower()}"
         fp.write_bytes(data)
+        old = p.model_3d_path
         p.model_3d_path = rel(fp); s.commit()
         try:
             served = _copy_to_fileserver(p.name, fp)
         except Exception as e:                       # 파일 서버 문제로 부품 등록이 실패하면 안 된다
             print(f"[파일서버] {p.name} 3D 복사 실패: {type(e).__name__}: {e}", flush=True)
             served = None
+        if old and Path(old).suffix.lower() != fp.suffix:    # 확장자가 같으면 이미 덮어썼다
+            for rm in (lambda: _fileserver_delete(p.name, old), lambda: abspath(old).unlink(missing_ok=True)):
+                try:
+                    rm()
+                except Exception as e:               # noqa: BLE001 - 새 모델은 이미 올라갔다
+                    print(f"[3D] {p.name} 옛 파일 삭제 실패: {type(e).__name__}: {e}", flush=True)
         return {"ok": True, "path": p.model_3d_path, "bytes": len(data),
                 "fileserver": served}
 
@@ -404,11 +442,22 @@ def upload_video(pid: int, filename: str, data: bytes) -> dict:
     vdir.mkdir(parents=True, exist_ok=True)
     # 원본 파일명을 쓰면 한글이 전부 '_' 로 뭉개져 서로 충돌한다(기어박스 촬영본.mp4 -> ________.mp4).
     # <부품명><번호> 로 저장하고, 번호는 비어 있는 가장 작은 값을 쓴다.
-    n = 1
-    while any(vdir.glob(f"{part_name}{n}.*")):
-        n += 1
-    fp = vdir / f"{part_name}{n}{ext}"
-    fp.write_bytes(data)
+    # 고른 번호는 <부품명><번호>.part 로 잡아 두고 거기에 쓴다. 영상 확장자가 아니라서 다 쓰기 전에는
+    # 영상 목록에 안 뜨고, 확장자가 다른 영상도 같은 번호를 못 쓴다. 쓰는 동안은 잠그지 않는다.
+    with _VIDEO_LOCK:
+        n = 1
+        while any(vdir.glob(f"{part_name}{n}.*")):
+            n += 1
+        tmp = vdir / f"{part_name}{n}.part"
+        tmp.touch()
+    fp = tmp.with_suffix(ext)
+    try:
+        tmp.write_bytes(data)
+        with _VIDEO_LOCK:                  # 번호를 찾는 중에 이름이 바뀌면 그 번호가 빈 것으로 보일 수 있다
+            tmp.replace(fp)
+    except Exception:
+        tmp.unlink(missing_ok=True)        # 남으면 그 번호를 영영 못 쓴다
+        raise
     autolabel._videos(force=True)          # 새 영상이 즉시 인덱스에 잡히게
     job = uuid.uuid4().hex[:8]
     JOBS[job] = {"job": job, "part": part_name, "video": fp.stem, "stage": "extract",
@@ -468,7 +517,7 @@ def video_file_path(pid: int, stem: str) -> Path | None:
             return None
         fp = (config.BASE_DIR / v.path).resolve()
         root = (PARTS_ROOT / p.name).resolve()   # 세션 안에서 값을 뽑아둔다(닫힌 뒤 접근 금지)
-    if not str(fp).startswith(str(root)) or not fp.exists():
+    if not fp.is_relative_to(root) or not fp.exists():
         return None
     return fp
 
