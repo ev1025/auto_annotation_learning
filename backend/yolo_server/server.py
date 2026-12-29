@@ -2,14 +2,7 @@
 """server.py - YOLO 부품인식 연동 테스트 서버 (자립형, USB 전달용).
 
 「YOLO 사물인식 서버 인터페이스 요청서 (2탄)」(2026-07-29) 규격 그대로 동작한다.
-오토러닝으로 학습한 실제 부품 모델(2클래스)을 서빙한다:
-
-  ┌─────────────────┬────────────────┬──────────────────────────────┐
-  │ detection_class │ detection_code │ 테스트 방법                   │
-  ├─────────────────┼────────────────┼──────────────────────────────┤
-  │ gearbox         │ 0              │ 카메라에 기어박스를 비춘다     │
-  │ a_test          │ 1              │ 카메라에 a_test 부품을 비춘다  │
-  └─────────────────┴────────────────┴──────────────────────────────┘
+오토러닝으로 학습한 실제 부품 모델을 서빙한다. 클래스표는 모델마다 다르니 GET /health 의 classes 로 확인한다.
 
 실행:
   pip install -r requirements.txt   (최초 1회)
@@ -46,7 +39,7 @@ except (AttributeError, Exception):
 
 # ── 설정 ─────────────────────────────────────────────────
 BASE_DIR = Path(__file__).resolve().parent
-# 서빙 모델 파일. 오토러닝 최종 부품 모델(2클래스: gearbox·a_test). model.pt·model.onnx 둘 다 동봉.
+# 서빙 모델 파일. 오토러닝 최종 부품 모델. model.pt·model.onnx 둘 다 동봉.
 # 기본 = model.pt (이식성 좋고 onnxruntime 불필요, CPU 로 충분).
 # ── .onnx 로 전환하려면 ── 아래 "model.pt" 를 "model.onnx" 로 바꾸거나(한 줄),
 #    실행 시 환경변수로: SERVE_MODEL_FILE=model.onnx  (onnxruntime 는 requirements 에 포함됨)
@@ -56,8 +49,9 @@ HOST = os.getenv("YOLO_SERVER_HOST", "0.0.0.0")
 PORT = int(os.getenv("YOLO_SERVER_PORT", "9412"))
 IMG_SIZE = 640
 CONFIDENCE_THRESHOLD = 0.7             # 요청서 규격: 0.7 미만은 detections 미포함
+MAX_UPLOAD = 50 * 1024 * 1024          # /detect 이미지 상한(바이트). 폰 고해상도 원본도 들어오는 크기
 
-# 실제 부품 모델은 자기 클래스(0=gearbox, 1=a_test)만 출력하므로 별도 필터가 필요 없다.
+# 실제 부품 모델은 자기 클래스만 출력하므로 별도 필터가 필요 없다.
 # detection_class/code = 모델 클래스명/인덱스를 그대로 내보낸다(아래 detect 참고).
 # (예전 COCO 임시모델에서 person/cell phone 만 통과시키던 TARGET_CLASSES 필터는 제거)
 
@@ -164,11 +158,30 @@ def drop_nested(dets):
     return kept
 
 
+def to_detections(xyxy, clss, confs, names):
+    """모델 출력 배열(박스 · 클래스 번호 · 신뢰도)을 응답 규격 dict 목록으로 바꾼다."""
+    detections = []
+    for (x1, y1, x2, y2), cls_id, conf in zip(xyxy, clss, confs):
+        cls_name = names.get(int(cls_id), str(int(cls_id)))
+        detections.append({
+            "detection_class": cls_name,
+            "detection_code": int(cls_id),
+            "confidence": round(float(conf), 3),
+            "bbox": {
+                "x": round(float(x1), 2),
+                "y": round(float(y1), 2),
+                "w": round(float(x2 - x1), 2),
+                "h": round(float(y2 - y1), 2),
+            },
+        })
+    return detections
+
+
 @app.post(
     "/detect",
     response_model=DetectResponse,
     responses={
-        400: {"model": ErrorBody, "description": "image 필드 없음 / JPEG 디코드 실패",
+        400: {"model": ErrorBody, "description": "image 필드 없음 / JPEG 디코드 실패 / 50MB 초과",
               "content": {"application/json": {"example": {"error": "invalid_image"}}}},
         500: {"model": ErrorBody, "description": "서버 내부 오류",
               "content": {"application/json": {"example": {"error": "inference_failed"}}}},
@@ -176,8 +189,8 @@ def drop_nested(dets):
 )
 def detect(image: UploadFile = File(...), camera_id: str = Form("UNKNOWN")):
     """이미지 1장 추론 — 요청서 2탄 규격. 감지 없어도 200 + 빈 배열."""
-    raw = image.file.read()
-    if not raw:
+    raw = image.file.read(MAX_UPLOAD + 1)
+    if not raw or len(raw) > MAX_UPLOAD:
         return JSONResponse(status_code=400, content={"error": "invalid_image"})
     try:
         img = Image.open(io.BytesIO(raw)).convert("RGB")
@@ -189,28 +202,12 @@ def detect(image: UploadFile = File(...), camera_id: str = Form("UNKNOWN")):
             r = STATE["model"].predict(source=img, imgsz=IMG_SIZE,
                                        conf=CONFIDENCE_THRESHOLD, verbose=False)[0]
 
-        names = r.names
         detections = []
         if r.boxes is not None:
-            xyxy = r.boxes.xyxy.cpu().numpy()
-            clss = r.boxes.cls.cpu().numpy().astype(int)
-            confs = r.boxes.conf.cpu().numpy()
-            for (x1, y1, x2, y2), cls_id, conf in zip(xyxy, clss, confs):
-                cls_name = names.get(int(cls_id), str(int(cls_id)))
-                detections.append({
-                    "detection_class": cls_name,
-                    "detection_code": int(cls_id),
-                    "confidence": round(float(conf), 3),
-                    "bbox": {
-                        "x": round(float(x1), 2),
-                        "y": round(float(y1), 2),
-                        "w": round(float(x2 - x1), 2),
-                        "h": round(float(y2 - y1), 2),
-                    },
-                })
-            detections = drop_nested(detections)
+            detections = drop_nested(to_detections(r.boxes.xyxy.cpu().numpy(), r.boxes.cls.cpu().numpy(),
+                                                   r.boxes.conf.cpu().numpy(), r.names))
     except Exception as e:
-        logging.error(f"추론 실패: {e}")
+        logging.exception(f"추론 실패: {e}")
         return JSONResponse(status_code=500, content={"error": "inference_failed"})
 
     result = {
@@ -228,11 +225,16 @@ def detect(image: UploadFile = File(...), camera_id: str = Form("UNKNOWN")):
 @app.post("/reload")
 def reload_model():
     """오토러닝이 새 모델(model.pt/onnx)을 배포(덮어쓰기)한 뒤 호출 → 모델 핫 리로드(서버 재시작 불필요).
-    오토러닝의 '신규 모델 적용'이 이 엔드포인트를 자동 호출한다."""
-    with INFER_LOCK:
-        model = YOLO(str(MODEL_PATH))
-        model.predict(source=Image.new("RGB", (IMG_SIZE, IMG_SIZE)), verbose=False)  # 워밍업
-        STATE["model"] = model
+    오토러닝의 '신규 모델 적용'이 이 엔드포인트를 자동 호출한다.
+    실패하면 옛 모델을 계속 쓰고 500 {"error": "reload_failed"} 를 돌려준다."""
+    try:
+        with INFER_LOCK:
+            model = YOLO(str(MODEL_PATH))
+            model.predict(source=Image.new("RGB", (IMG_SIZE, IMG_SIZE)), verbose=False)  # 워밍업
+            STATE["model"] = model
+    except Exception as e:
+        logging.exception(f"모델 리로드 실패(옛 모델 유지): {e}")
+        return JSONResponse(status_code=500, content={"error": "reload_failed"})
     logging.info(f"모델 리로드: {MODEL_PATH} — 부품 클래스: {model.names}")
     return {"ok": True, "model": MODEL_PATH.name,
             "classes": {str(i): n for i, n in model.names.items()}}
