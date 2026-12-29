@@ -53,7 +53,7 @@ const api = async (url, opts) => {
     const r = await fetch(url, opts)
     const d = await r.json().catch(() => null)
     if (r.ok && d) return d
-    if (d?.error === 'db_unavailable') return { error: '데이터베이스에 연결하지 못했습니다. 잠시 뒤 새로고침하고, 계속되면 서버의 데이터베이스가 켜져 있는지 확인하세요.' }
+    if (d?.error === 'db_unavailable') return { error: '데이터베이스를 쓸 수 없습니다. 잠시 뒤 다시 시도하고, 계속되면 서버의 데이터베이스 상태를 확인하세요.' }
     const detail = Array.isArray(d?.detail) ? d.detail.map(x => x.msg).join(', ') : d?.detail   // 422 는 배열로 온다
     return { error: d?.error || detail || `요청 실패(HTTP ${r.status})` }
   } catch { return { error: '요청 실패', offline: true } }
@@ -93,17 +93,10 @@ function AutoLabelView({ onPrep, active }) {
   const [maskBusy, setMaskBusy] = useState(false)
   const [servedSet, setServedSet] = useState(new Set())   // 현재 서비스 모델이 보유한 부품(학습됨 판단 기준)
   const [labeledAnywhere, setLabeledAnywhere] = useState(new Set())   // train 라벨이 하나라도 있는 부품(세션 무관) — 라벨 검수 활성 판단
-  const loadLabeled = useCallback(() => {
-    fetch('/api/sam2/labeled_parts').then(r => r.json())
-      .then(d => setLabeledAnywhere(new Set(d.parts || [])))
-      .catch(() => {})
+  const loadLabeled = useCallback(() => {   // 라벨 보유 부품 + 현재 서비스 모델 클래스. 못 읽었으면 보이던 것을 둔다
+    api('/api/sam2/labeled_parts').then(d => { if (d.parts) setLabeledAnywhere(new Set(d.parts)) })
+    api('/api/sam2/served').then(d => { if (!d.error) setServedSet(new Set(d.classes || [])) })
   }, [])
-  useEffect(() => {   // 현재 서비스 모델 클래스 + 라벨 보유 부품 로드
-    fetch('/api/sam2/served').then(r => r.json())
-      .then(d => setServedSet(new Set((d && !d.none && d.classes) || [])))
-      .catch(() => {})
-    loadLabeled()
-  }, [loadLabeled])
   // 서버 영속 참조샷(shots.json) = 단일 소스. localStorage 는 오프라인 폴백일 뿐이다.
   // 로드 성공 시 통째 교체해서 stale 키를 폐기하고 서버 기준으로 맞춘다.
   const loadShots = useCallback(() => {
@@ -194,8 +187,8 @@ function AutoLabelView({ onPrep, active }) {
   useEffect(() => { loadFolders() }, [loadFolders])
   useEffect(() => { loadSessions() }, [loadSessions])
   useEffect(() => {                       // 탭을 다시 열 때마다 갱신(그 사이 등록한 부품 반영)
-    if (active) { loadFolders(); loadSessions() }
-  }, [active, loadFolders, loadSessions])
+    if (active) { loadFolders(); loadSessions(); loadLabeled() }
+  }, [active, loadFolders, loadSessions, loadLabeled])
 
   useEffect(() => {   // 폴더 로드되면 부품 전체 프레임 미리 컷(1회, 백그라운드) — 탭 전에 자동 준비
     if (!folders.length || preppedRef.current.has('all')) return
@@ -993,8 +986,12 @@ function PartsApp({ onPrep, active }) {
   const fmtElapsed = (x) => { const h = Math.floor(x / 3600), m = Math.floor(x % 3600 / 60), y = x % 60
     return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(y).padStart(2, '0') }
 
+  // 모델 목록과 현재 서비스(기존) 모델('학습됨 vs 신규' 비교 기준). 못 읽었으면 보이던 것을 그대로 둔다.
   const loadModels = useCallback(() => {
-    fetch('/api/sam2/models').then(r => r.json()).then(d => setModels(d.models || [])).catch(() => {})
+    api('/api/sam2/models').then(d => { if (d.models) setModels(d.models) })
+  }, [])
+  const loadServed = useCallback(() => {
+    api('/api/sam2/served').then(d => { if (!d.error) setServed(d.none ? null : d); setServedLoaded(true) })
   }, [])
   const [listErr, setListErr] = useState('')         // 부품 목록을 못 읽은 까닭(읽으면 비운다)
   const loadTrain = useCallback(() => {   // 모달 열 때 폴더+라벨 현황 갱신
@@ -1005,8 +1002,9 @@ function PartsApp({ onPrep, active }) {
     // 모델 목록도 같이 받는다. 예전에는 학습이 끝났을 때만 받아서, 처음 들어오면
     // models 가 빈 배열이라 '모델 이력' 버튼 자체가 안 나왔다(저장 모델을 볼 방법이 없었다).
     loadModels()
+    loadServed()
     restoreSession(s => { setSession(s.session); setLabeledMap(s.videos || {}); setTrainedVideos(s.trained || []) })
-  }, [loadModels])
+  }, [loadModels, loadServed])
 
   const [partSort, setPartSort] = useState(readPartSort)   // 부품 목록(탭2)에서 고른 정렬을 따른다
   useEffect(() => { const h = () => setPartSort(readPartSort()); addEventListener('partsortchange', h); return () => removeEventListener('partsortchange', h) }, [])   // 탭2 정렬 바뀌면 따라감
@@ -1078,8 +1076,8 @@ function PartsApp({ onPrep, active }) {
   const syncJob = async (id) => {
     const d = await api(`/api/sam2/status?job=${id}`)
     if (jobRef.current !== id) return
-    if (d.error && !d.stage && d.error !== 'unknown job') return   // 통신 실패는 다음 차례에 다시 묻는다
-    if (d.stage) { setStatus(d); return }                          // 오류로 끝난 학습도 문구째 보여준다
+    if (d.stage) { setStatus(d); return }     // 오류로 끝난 학습도 문구째 보여준다
+    if (d.error !== 'unknown job') return     // 통신 실패는 다음 차례에 다시 묻는다
     // 서버가 재시작되면 잡 목록(메모리)이 비어 'unknown job' 이 온다. 오류로 보여주지 말고
     // 지금 돌고 있는 잡이 있으면 그걸 이어 붙이고, 없으면 학습 화면을 초기 상태로 되돌린다.
     const a = await api('/api/sam2/active')
@@ -1106,8 +1104,7 @@ function PartsApp({ onPrep, active }) {
         body: JSON.stringify({ model_id: mid, ...patch })
       }).then(x => x.json())
       if (r?.error) { ask({ title: '실패', message: r.error, alertOnly: true }); return }
-      const d = await fetch('/api/sam2/models').then(x => x.json())
-      setModels(d?.models || [])
+      loadModels()
     } catch (e) {
       ask({ title: '실패', message: String(e), alertOnly: true })
     }
@@ -1138,8 +1135,6 @@ function PartsApp({ onPrep, active }) {
   useEffect(() => {
     if (page === 'training') {
       loadTrain()                                    // 학습 설정/결과 어느 쪽이든 부품목록 재로딩
-      fetch('/api/sam2/served').then(r => r.json()).then(d => setServed(d && !d.none ? d : null)).catch(() => {})
-      loadModels()
     } else {
       // 다른 곳(폰 등)에서 실행 중인 잡이 있으면 그 잡에 다시 붙는다.
       // 화면 이동은 '이 탭에서 처음 여는 경우'에만 한다. 예전에는 항상 옮겼는데,
@@ -1179,14 +1174,6 @@ function PartsApp({ onPrep, active }) {
     return () => cancelAnimationFrame(raf)
   }, [status?.stage, status?.ingest_done])
 
-  // 현재 서비스(기존) 모델 로드 — 라벨/학습 화면에서 '학습됨 vs 신규' 비교 기준
-  const loadServed = useCallback(() => {
-    fetch('/api/sam2/served').then(r => r.json())
-      .then(d => { setServed(d && !d.none ? d : null); setServedLoaded(true) })
-      .catch(() => setServedLoaded(true))
-  }, [])
-  useEffect(() => { loadServed() }, [loadServed])
-
   // 학습 대상 기본 선택: 라벨된 부품 전체(학습됨 + 신규). served·부품목록이 준비되면 최초 1회.
   useEffect(() => {
     // folders 로드 전엔 it.part 가 원본 영상명이라 served.classes 매칭이 안 됨 → folders 까지 준비된 뒤 1회 초기화
@@ -1221,13 +1208,10 @@ function PartsApp({ onPrep, active }) {
   // 모델 변경 3가지(신규 적용 · 기존 유지 · 다른 버전으로 변경)는 동작을 통일한다.
   //   화면 이동 없음 / 결과는 같은 자리 한 줄 / 버튼은 사라지지 않고 상태만 바뀐다.
   const refreshServed = async () => {
-    const [s, m] = await Promise.all([
-      fetch('/api/sam2/served').then(x => x.json()).catch(() => null),
-      fetch('/api/sam2/models').then(x => x.json()).catch(() => null),
-    ])
-    if (s) setServed(s && !s.none ? s : null)
-    if (m) setModels(m.models || [])
-    return s && !s.none ? s : null
+    const [s, m] = await Promise.all([api('/api/sam2/served'), api('/api/sam2/models')])
+    if (!s.error) setServed(s.none ? null : s)
+    if (m.models) setModels(m.models)
+    return s.error || s.none ? null : s
   }
 
   const doRollbackTo = async (mid) => {   // 과거 버전을 서비스 모델로
@@ -1544,7 +1528,7 @@ function CategorySelect({ value, onChange, cats, setCats }) {
       else setListErr(`카테고리를 불러오지 못했습니다: ${d.error}`)   // 목록을 비우면 고른 카테고리의 접두어도 떨어진다
     })
   }, [setCats])
-  useEffect(() => { load() }, [load])
+  useEffect(() => { load() }, [load, open])           // 칸을 열 때도 다시 읽는다. 처음에 못 읽었으면 새로고침할 때까지 비어 있었다
   useEffect(() => {
     if (!open) return
     const onDoc = (e) => { if (ref.current && !ref.current.contains(e.target)) { setOpen(false); setEditId(null); setErr('') } }
@@ -1660,6 +1644,7 @@ function RegisterPart({ editPart, onExitEdit, onSaved, onDeleted }) {
   const [vidFiles, setVidFiles] = useState([])         // (신규 등록 시) 함께 업로드할 영상
   const [m3dFile, setM3dFile] = useState(null)         // 3D 모델 파일
   const [vids, setVids] = useState([])                 // (수정 시) 이미 등록된 영상 목록
+  const [vidErr, setVidErr] = useState('')             // 그 목록을 못 읽은 까닭(읽으면 비운다)
   const [busy, setBusy] = useState('')                 // 진행 문구(등록·업로드·프레임 추출)
   const [msg, setMsg] = useState(null)                 // {ok|err, text}
   const [confirmDel, setConfirmDel] = useState(null)   // 삭제할 영상
@@ -1691,8 +1676,10 @@ function RegisterPart({ editPart, onExitEdit, onSaved, onDeleted }) {
   }, [vidMenu])
 
   const loadVids = useCallback((pid) => {
-    fetch(`/api/parts/${pid}/videos`).then(r => r.json())
-      .then(d => setVids(d.videos || [])).catch(() => setVids([]))
+    api(`/api/parts/${pid}/videos`).then(d => {
+      if (d.videos) { setVids(d.videos); setVidErr('') }
+      else setVidErr(`영상 목록을 불러오지 못했습니다: ${d.error}`)   // 보이던 목록은 그대로 둔다
+    })
   }, [])
 
   // 수정 대상이 바뀌면 그 부품 값으로 폼을 채운다(탭이 언마운트되지 않으므로 명시적으로 동기화)
@@ -1895,7 +1882,7 @@ function RegisterPart({ editPart, onExitEdit, onSaved, onDeleted }) {
             </div>
 
             <div className="reg-field reg-vid-field">
-              <span className="reg-label">부품 동영상{editing ? ` (${vids.length}개)` : ''}</span>
+              <span className="reg-label">부품 동영상{editing && !vidErr ? ` (${vids.length}개)` : ''}</span>
               {/* 수정 모드: 파일 선택 즉시 업로드 / 신규: 등록 시 함께 업로드 */}
               <input ref={vidInput} type="file" multiple accept="video/mp4,video/quicktime,.mp4,.mov,.avi,.mkv"
                      style={{ display: 'none' }}
@@ -1968,9 +1955,10 @@ function RegisterPart({ editPart, onExitEdit, onSaved, onDeleted }) {
               )}
 
               {/* 수정: 등록된 영상 목록(썸네일·역할·프레임수·삭제) */}
+              {editing && vidErr && <div className="reg-msg err">{vidErr}</div>}
               {editing && (
                 vids.length === 0
-                  ? <div className="vm-empty grow">등록된 영상이 없습니다. 위에서 추가하세요.</div>
+                  ? !vidErr && <div className="vm-empty grow">등록된 영상이 없습니다. 위에서 추가하세요.</div>
                   : <ul className="vm-list grow">
                       {vids.map(v => {
                         const open = openVid === v.stem
