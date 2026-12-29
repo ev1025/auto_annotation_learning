@@ -493,10 +493,20 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 
-
+// 서버에서 온 값(부품 · 파일 이름, 오류 문구)을 innerHTML 에 넣을 때 화면이 깨지지 않게 한다
+const esc = (v) => String(v).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
 const api = async (u, o) => {
-  const r = await fetch(u, o);
-  return r.json().catch(() => ({ error: "응답을 읽지 못했습니다(HTTP " + r.status + ")" }));
+  let r;
+  try { r = await fetch(u, o); }
+  catch (e) { return { error: "서버에 연결하지 못했습니다." }; }
+  const d = await r.json().catch(() => null);
+  if (!r.ok) {
+    // HTTP 실패의 {"detail": ...} 에는 error 키가 없다. 그대로 돌려주면 채점이 끝난 것으로 읽힌다.
+    const e = d && (d.error || d.detail);      // 422 의 detail 은 배열이라 글자로 바꾼다
+    return { error: (e && typeof e !== "string" ? JSON.stringify(e) : e) ||
+                    ("요청 실패(HTTP " + r.status + ")") };
+  }
+  return d || { error: "응답을 읽지 못했습니다(HTTP " + r.status + ")" };
 };
 const post = (u, b) => api(u, { method: "POST", headers: { "Content-Type": "application/json" },
                                 body: JSON.stringify(b) });
@@ -508,8 +518,8 @@ const post = (u, b) => api(u, { method: "POST", headers: { "Content-Type": "appl
 function partList(el, parts, cur, onPick) {
   // 지금 고른 것에 on 을 준다. aria-pressed 로 눌린 상태를 읽어 주기까지 한다.
   el.innerHTML = parts.map((v) =>
-    '<button type="button" class="' + (v === cur ? "on" : "") + '" data-part="' + v +
-    '" aria-pressed="' + (v === cur) + '">' + v + "</button>").join("");
+    '<button type="button" class="' + (v === cur ? "on" : "") + '" data-part="' + esc(v) +
+    '" aria-pressed="' + (v === cur) + '">' + esc(v) + "</button>").join("");
   el.querySelectorAll("button").forEach((b) => { b.onclick = () => onPick(b.dataset.part); });
 }
 
@@ -575,7 +585,7 @@ async function renderIntro() {
   S.intro = d;                       // 부품별 결과 표 아래 띠에서 프레임 · GT 수를 쓴다
   const box = $("kvPurpose");
   if (!box) { return; }
-  if (d.error) { box.innerHTML = "<div>상태</div><div>" + d.error + "</div>"; return; }
+  if (d.error) { box.innerHTML = "<div>상태</div><div>" + esc(d.error) + "</div>"; return; }
   const n = (v) => (v || 0).toLocaleString();
   const kv = (id, rows) => {
     const el = $(id);
@@ -593,7 +603,7 @@ async function renderIntro() {
                     n(d.n_frames) + "장)"]
   ]);
   kv("kvModel", [
-    ["모델명", "YOLOv11m (" + d.base_model + ")"],
+    ["모델명", "YOLOv11m (" + esc(d.base_model) + ")"],
     ["학습 데이터", "총 " + n(d.n_images) + "장" +
                     (d.n_synth ? " (실제 촬영 " + n(d.n_real) + "장 / 실사 배경 합성 " +
                                  n(d.n_synth) + "장 / 배경 " + n(d.n_bg) + "장)" : "")],
@@ -622,7 +632,7 @@ function lightbox(part, name, src, extra, cap) {
   el.setAttribute("aria-modal", "true");
   el.setAttribute("aria-label", part + " " + name);
   el.tabIndex = -1;
-  el.innerHTML = '<img src="' + (src || "/api/gt/image") + "?part=" + encodeURIComponent(part) + "&name=" + encodeURIComponent(name) + "&w=1600" + (extra || "") + '" alt="' + name + '">' +
+  el.innerHTML = '<img src="' + (src || "/api/gt/image") + "?part=" + encodeURIComponent(part) + "&name=" + encodeURIComponent(name) + "&w=1600" + (extra || "") + '" alt="' + esc(name) + '">' +
                  (cap ? '<div class="lb-cap">' + cap + "</div>" : "");
   const close = () => {
     el.remove();
@@ -641,7 +651,7 @@ async function renderInput(keep) {
   if (!box || !sel) { return; }
   if (!S.inputs) {
     const d = await api("/api/gt/inputs");
-    if (d.error) { box.innerHTML = '<span class="muted">' + d.error + "</span>"; return; }
+    if (d.error) { box.innerHTML = '<span class="muted">' + esc(d.error) + "</span>"; return; }
     S.inputs = d.parts || [];
   }
   const ps = S.inputs;
@@ -664,9 +674,9 @@ async function renderInput(keep) {
     return;
   }
   box.innerHTML = '<div class="ing-r">' + cur.items.map((it) =>
-    '<figure class="ing-c" data-part="' + cur.part + '" data-name="' + it.name +
-    '" title="' + it.name + '">' +
-    '<img loading="lazy" src="' + "/api/gt/image?part=" + encodeURIComponent(cur.part) + "&name=" + encodeURIComponent(it.name) + "&box=" + (S.inGt ? 1 : 0) + '" alt="' + it.name + '">' +
+    '<figure class="ing-c" data-part="' + esc(cur.part) + '" data-name="' + esc(it.name) +
+    '" title="' + esc(it.name) + '">' +
+    '<img loading="lazy" src="' + "/api/gt/image?part=" + encodeURIComponent(cur.part) + "&name=" + encodeURIComponent(it.name) + "&box=" + (S.inGt ? 1 : 0) + '" alt="' + esc(it.name) + '">' +
     "</figure>").join("") + "</div>";
   box.querySelectorAll(".ing-c").forEach((f) => {
     clickable(f, () => lightbox(f.dataset.part, f.dataset.name, "", "&box=" + (S.inGt ? 1 : 0)),
@@ -681,7 +691,7 @@ async function renderTrain(part) {
   if (!box) { return; }
   if (!S.trains) {
     const d = await api("/api/gt/train_inputs?k=1");
-    if (d.error) { box.innerHTML = '<span class="muted">' + d.error + "</span>"; return; }
+    if (d.error) { box.innerHTML = '<span class="muted">' + esc(d.error) + "</span>"; return; }
     S.trains = d.parts || [];
   }
   const cur = S.trains.find((p) => p.part === part);
@@ -692,8 +702,8 @@ async function renderTrain(part) {
   // 박스는 그리지 않는다. 여기는 "무엇으로 배웠나" 를 보이는 자리이고,
   // 라벨 박스를 겹쳐 보는 것은 아래 예측 결과가 맡는다.
   box.innerHTML = '<div class="ing-r one">' + cur.items.map((it) =>
-    '<figure class="ing-c" data-name="' + it.name + '" title="' + it.name + '">' +
-    '<img loading="lazy" src="' + "/api/gt/train_image?part=" + encodeURIComponent(part) + "&name=" + encodeURIComponent(it.name) + "&box=0" + '" alt="' + it.name + '">' +
+    '<figure class="ing-c" data-name="' + esc(it.name) + '" title="' + esc(it.name) + '">' +
+    '<img loading="lazy" src="' + "/api/gt/train_image?part=" + encodeURIComponent(part) + "&name=" + encodeURIComponent(it.name) + "&box=0" + '" alt="' + esc(it.name) + '">' +
     "</figure>").join("") + "</div>";
   box.querySelectorAll(".ing-c").forEach((f) => {
     // 크게 볼 때는 자르지 않은 원본 전체를 본다(판넬·주변까지 확인하려고)
@@ -724,7 +734,7 @@ function renderResult(res) {
       '<div class="rf-kv">' +
       '<div class="rf-k">기준</div><div class="rf-v">mAP@0.5 &ge; ' + res.pass_threshold + '</div>' +
       '<div class="rf-k">틀린 것</div>' +
-      (wrong.length ? wrong.map((w) => '<div class="rf-v">' + w + '</div>').join("")
+      (wrong.length ? wrong.map((w) => '<div class="rf-v">' + esc(w) + '</div>').join("")
                     : '<div class="rf-v">없음</div>') + '</div>' +
       '<div class="rf-score">' +
       '<span class="rf-lab">기준</span>' +
@@ -737,7 +747,7 @@ function renderResult(res) {
 
   const tb = $("tblParts").querySelector("tbody");
   tb.innerHTML = (res.classes || []).map((c) =>
-    '<tr data-part="' + c.part + '"><td>' + c.part + (c.in_model ? "" : " (모델에 없음)") +
+    '<tr data-part="' + esc(c.part) + '"><td>' + esc(c.part) + (c.in_model ? "" : " (모델에 없음)") +
     '</td><td class="num ok">' + c.tp +
     '</td><td class="num no">' + c.fp + '</td><td class="num no">' + c.fn +
     '</td><td class="num">' + f3(c.precision) + '</td><td class="num">' + f3(c.recall) +
@@ -865,7 +875,7 @@ function drawPR(c) {
             '" font-size="12" fill="#475569" text-anchor="end">' + g.toFixed(2) + "</text>";
   }
   $("prBox").innerHTML =
-    '<svg role="img" aria-label="' + (c.part || "") + " PR 곡선. AP " + f3(c.ap) +
+    '<svg role="img" aria-label="' + esc(c.part || "") + " PR 곡선. AP " + f3(c.ap) +
     ". 같은 내용이 아래 누적 계열 표에 숫자로 있습니다." + '" viewBox="0 0 ' + W + " " + H +
     '">' + grid +
     (area ? '<path d="' + area + '" fill="rgba(79,70,229,.15)" stroke="none"/>' : "") +
@@ -885,7 +895,7 @@ async function loadSeries(part) {
                       "&part=" + encodeURIComponent(part) + "&limit=400");
   const th = $("tblSeries").querySelector("thead");
   const tb = $("tblSeries").querySelector("tbody");
-  if (d.error) { th.innerHTML = ""; tb.innerHTML = '<tr><td>' + d.error + "</td></tr>"; return; }
+  if (d.error) { th.innerHTML = ""; tb.innerHTML = '<tr><td>' + esc(d.error) + "</td></tr>"; S.series = null; return; }
   S.series = d;
   // 순번이 '전체 정답 수(nGt)'를 넘는 줄 = AP 합산에 안 쓰이는 여분(밀려난 검출). 살짝 음영.
   const cls = (S.res.classes || []).find((x) => x.part === part);
@@ -901,17 +911,17 @@ async function loadSeries(part) {
   const imgIdx = d.head.indexOf("image");
   const cols = d.head.map((h, i) => i).filter((i) => i !== imgIdx && i !== confIdx);
   if (confIdx >= 0) { cols.push(confIdx); }
-  th.innerHTML = "<tr>" + cols.map((i) => "<th>" + (label[d.head[i]] || d.head[i]) + "</th>")
+  th.innerHTML = "<tr>" + cols.map((i) => "<th>" + esc(label[d.head[i]] || d.head[i]) + "</th>")
     .join("") + "</tr>";
   tb.innerHTML = d.rows.map((r) => {
     const tp = r[2] === "TP";
     const unused = nGt && iIdx >= 0 && Number(r[iIdx]) > nGt;   // 전체 정답 수 초과 = 여분 검출
-    return '<tr class="' + (unused ? "ser-unused" : "") + '" data-name="' + r[3] + '" title="' + r[3] + '">' + cols.map((i) => {
+    return '<tr class="' + (unused ? "ser-unused" : "") + '" data-name="' + esc(r[3]) + '" title="' + esc(r[3]) + '">' + cols.map((i) => {
       const v = r[i];
-      if (i === 2) { return '<td class="' + (tp ? "ok" : "no") + '">' + v + "</td>"; }
+      if (i === 2) { return '<td class="' + (tp ? "ok" : "no") + '">' + esc(v) + "</td>"; }
       const num = Number(v);
       return '<td class="num">' +
-        (isNaN(num) ? v : (i === 0 || i === 4 || i === 5 ? num : num.toFixed(4))) + "</td>";
+        (isNaN(num) ? esc(v) : (i === 0 || i === 4 || i === 5 ? num : num.toFixed(4))) + "</td>";
     }).join("") + "</tr>";
   }).join("");
   // CSV 꼬리말(d.foot)은 붙이지 않는다. curve_<부품>.csv 의 주석 줄이라 쉼표가 그대로 새어
@@ -932,35 +942,37 @@ async function loadFrames(part) {
   const d = await api("/api/gt/eval/detail?run=" + encodeURIComponent(S.res.run) +
                       "&part=" + encodeURIComponent(part));
   const box = $("frames");
-  if (d.error) { box.innerHTML = '<div class="legend">' + d.error + "</div>"; S.det = null; return; }
+  if (d.error) { box.innerHTML = '<div class="legend">' + esc(d.error) + "</div>"; S.det = null; return; }
   S.det = d.images || {};
   // FP·FN 이 있는 프레임을 앞에 둔다(볼 이유가 있는 것부터)
   const names = Object.keys(S.det).sort((a, b) => score(b) - score(a));
   box.innerHTML = names.map((n) => card(n)).join("");        // GT 를 전부 보여 준다
   bindZoom();
   function score(n) {
-    const v = S.det[n] || {};
-    const rc = S.res.report_conf;
-    const preds = (v.pred || []).filter((p) => p[4] >= rc);
-    const tp = preds.filter((p) => p[6]).length;
-    return (preds.length - tp) * 2 + Math.max(0, (v.gt || []).length - tp);
+    const t = tally(n);
+    return t.fp * 2 + t.fn;
   }
+}
+
+function tally(n) {
+  const v = S.det[n] || {};
+  const gt = (v.gt || []).length;
+  const preds = (v.pred || []).filter((p) => p[4] >= S.res.report_conf);
+  const tp = preds.filter((p) => p[6]).length;
+  return { gt: gt, tp: tp, fp: preds.length - tp, fn: Math.max(0, gt - tp) };
 }
 
 // 프레임 하나의 GT·TP·FP·FN 문구. 격자 칸과 크게 본 그림에서 같이 쓴다.
 function counts(n) {
-  const v = S.det[n] || {};
-  const preds = (v.pred || []).filter((p) => p[4] >= S.res.report_conf);
-  const tp = preds.filter((p) => p[6]).length;
-  return "GT " + (v.gt || []).length + " · TP " + tp + " · FP " + (preds.length - tp) +
-         " · FN " + Math.max(0, (v.gt || []).length - tp);
+  const t = tally(n);
+  return "GT " + t.gt + " · TP " + t.tp + " · FP " + t.fp + " · FN " + t.fn;
 }
 
 
 function card(n) {
   const c = counts(n);
-  return '<figure class="ing-c labeled" id="fr_' + n + '" data-name="' + n + '" title="' + n +
-         '"><img loading="lazy" alt="' + n + " 프레임 " + c + '" src="' +
+  return '<figure class="ing-c labeled" id="fr_' + esc(n) + '" data-name="' + esc(n) + '" title="' + esc(n) +
+         '"><img loading="lazy" alt="' + esc(n) + " 프레임 " + c + '" src="' +
          "/api/gt/eval/frame?run=" + encodeURIComponent(S.res.run) + "&part=" + encodeURIComponent(S.part) + "&name=" + encodeURIComponent(n) + '">' +
          "<figcaption>" + c + "</figcaption></figure>";
 }
@@ -990,7 +1002,7 @@ function showFrame(name, front) {
 // 채점 대상은 서버가 정한다(시험 대상 5종 중 정답이 있는 것). 화면에서 고르지 않는다.
 async function evalParts() {
   const st = await api("/api/gt/status");
-  return (st.parts || []).filter((p) => p.labels > 0);
+  return { error: st.error, have: (st.parts || []).filter((p) => p.labels > 0) };
 }
 
 async function load(run) {
@@ -1014,7 +1026,8 @@ async function run() {
   const slog = $("scoreLog"); if (slog) { slog.innerHTML = ""; }
   logScore("채점 시작");
   let lastLogLen = 0;
-  const have = await evalParts();
+  const { error, have } = await evalParts();
+  if (error) { stop(); say(error); return; }
   if (!have.length) {
     stop();
     say("채점할 부품을 고르세요. (GT 가 없으면 GT 만들기에서 먼저 내보내세요)");

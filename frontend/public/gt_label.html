@@ -215,14 +215,20 @@
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
+// 서버에서 온 값(부품 · 파일 이름, 오류 문구)을 innerHTML 에 넣을 때 화면이 깨지지 않게 한다
+const esc = (v) => String(v).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
 const api = async (url, opt) => {
-  const r = await fetch(url, opt);
+  let r;
+  try { r = await fetch(url, opt); }
+  catch (e) { return { error: "서버에 연결하지 못했습니다.", offline: true }; }
   const d = await r.json().catch(() => null);
   if (!r.ok) {
     // HTTP 실패를 성공으로 읽으면 뒷단계가 그대로 진행돼 반쪽만 처리된다.
     // 실제로 라우트를 배포에서 빠뜨렸을 때 정적 서빙이 405 와 {"detail": ...} 를 줬고,
     // 그 응답에 error 키가 없어 "성공"으로 읽혀 파일은 남고 선택만 지워졌다.
-    return { error: (d && (d.error || d.detail)) || ("요청 실패(HTTP " + r.status + ")") };
+    const e = d && (d.error || d.detail);      // 422 의 detail 은 배열이라 글자로 바꾼다
+    return { error: (e && typeof e !== "string" ? JSON.stringify(e) : e) ||
+                    ("요청 실패(HTTP " + r.status + ")") };
   }
   return d || { error: "응답을 읽지 못했습니다(HTTP " + r.status + ")" };
 };
@@ -283,7 +289,11 @@ async function pumpDrafts() {
       const it = draftQ.shift();
       const r = await post("/api/gt/draft",
                            { part: it.part, stem: it.stem, idx: it.idx, boxes: it.boxes });
-      if (r.error) { say(r.error); continue; }
+      if (r.error) {
+        say(r.error);
+        if (r.offline) { break; }    // 끊긴 채로 계속 보내면 남은 저장분까지 잃는다
+        continue;
+      }
       const cur = S.list[S.i];
       // 지금 보고 있는 프레임이 저장된 것일 때만 "저장됨" 을 켠다
       if (cur && S.part === it.part && cur.stem === it.stem && cur.idx === it.idx) {
@@ -374,7 +384,7 @@ function labFrames(part) {
 function fillParts(keepPart) {
   const parts = partList();
   const sel = $("partSel");
-  sel.innerHTML = parts.map((p) => '<option value="' + p + '">' + p + "</option>").join("");
+  sel.innerHTML = parts.map((p) => '<option value="' + esc(p) + '">' + esc(p) + "</option>").join("");
   const want = keepPart || S.part;
   S.part = (want && parts.indexOf(want) >= 0) ? want : parts[0];
   if (S.part) { sel.value = S.part; }
