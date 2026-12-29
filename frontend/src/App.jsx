@@ -355,12 +355,9 @@ function AutoLabelView({ onPrep, active }) {
   }
   useEffect(() => {
     if (!labelJob || !labelStatus?.running) return
-    let missed = false
     const t = setInterval(async () => {
       const d = await api(`/api/sam2/status?job=${labelJob}`)
-      // 상태를 못 받으면(stage 없음) 한 번 더 묻고, 그래도 실패면 멈추고 오류를 보여준다
-      if (d.error && !d.stage && !missed) { missed = true; return }
-      missed = false
+      if (d.error && !d.stage && d.error !== 'unknown job') return   // 통신 실패는 다음 차례에 다시 묻는다
       setLabelStatus(d)
       if (!d.running) {
         clearInterval(t)
