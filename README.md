@@ -90,7 +90,7 @@ xr_autolearning/
 │  ├─ bell412/<부품>/gt/         #   사람이 그린 정답 라벨(평가 전용)
 │     └─ eval/                  #   내부 성능 확인용 미학습 영상(등록·학습에서 제외)
 └─ results/                      # 산출물(git 제외)
-   ├─ autolabels/<부품>/         #   프레임 · 라벨 · 마스크 · shots.json
+   ├─ autolabels/<부품>/         #   프레임 · 라벨 · 박스 그림 · shots.json
    ├─ <시각>/model/best.pt       #   학습 run 별 가중치
    └─ _served.json               #   현재 서비스 모델 포인터
 ```

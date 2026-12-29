@@ -145,7 +145,7 @@ function AutoLabelView({ onPrep, active }) {
   const src = (selVideo && folderVideos.some(v => v.name === selVideo))   // 선택한 영상(없으면 첫 영상)
     ? selVideo : (folderVideos[0]?.name || null)
   // 부품경로 기반 유니크 키(bell412/<부품>/videos/<stem>). 같은 이름 영상이 다른 부품에 있어도 안 꼬이게
-  // API(prepare·frame·mask·parts_label)엔 이 키를 넘긴다. 화면/상태 키는 여전히 stem(부품 폴더 내 유니크).
+  // API(prepare·frame·mask·parts_label)엔 이 키를 넘긴다. 화면/상태 키는 stem 이다(올린 영상은 모든 부품에서 유니크. parts_registry.upload_video).
   const keyOf = (name) => {
     const v = folderVideos.find(x => x.name === name)
     return v?.key || (curPartFolder ? `${curPartFolder.folder}/${name}` : name)
@@ -653,7 +653,7 @@ function AutoLabelView({ onPrep, active }) {
                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { setSelVideo(v); setShowVideoPick(false) } }}
                        className={`vpick-card${on ? ' on' : ''}`}>
                     {on && <span className="vpick-badge">선택됨</span>}
-                    {/* 영상 삭제(X): 원본은 보관함으로 이동, 프레임·라벨은 삭제 */}
+                    {/* 영상 삭제(X): 원본·프레임·라벨·참조샷을 바로 지운다(보관함 없음) */}
                     <button className="review-del vpick-del" title="이 영상 삭제" disabled={running}
                             onClick={(e) => { e.stopPropagation(); if (!running) setConfirmDelVid(v) }}><IcX /></button>
                     <img src={`/api/autolabel/frame?src=${encodeURIComponent(keyOf(v))}&idx=0&w=360`} alt={v} loading="lazy" />

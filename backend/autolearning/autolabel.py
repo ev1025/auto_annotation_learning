@@ -200,7 +200,7 @@ def _extract(vp, dest, on_progress=None):
     return _cached_frames(dest)
 
 def _frames(src):
-    """소스(부품경로/stem)의 프레임 목록. 부품별 캐시 우선, 레거시 중앙 캐시 폴백, 없으면 컷."""
+    """소스(부품경로/stem)의 프레임 목록. 없으면 컷."""
     vp = resolve_video(src)
     if not vp:
         return []
