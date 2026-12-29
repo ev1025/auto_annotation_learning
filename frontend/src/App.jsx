@@ -53,6 +53,7 @@ const api = async (url, opts) => {
     const r = await fetch(url, opts)
     const d = await r.json().catch(() => null)
     if (r.ok && d) return d
+    if (d?.error === 'db_unavailable') return { error: '데이터베이스에 연결하지 못했습니다. 잠시 뒤 새로고침하고, 계속되면 서버의 데이터베이스가 켜져 있는지 확인하세요.' }
     const detail = Array.isArray(d?.detail) ? d.detail.map(x => x.msg).join(', ') : d?.detail   // 422 는 배열로 온다
     return { error: d?.error || detail || `요청 실패(HTTP ${r.status})` }
   } catch { return { error: '요청 실패', offline: true } }
@@ -73,6 +74,7 @@ const restoreSession = (apply) => {
 // 예전에는 색상 범례 줄 오른쪽에 끼워 넣어 배경작업 상태가 범례처럼 보였다.
 function AutoLabelView({ onPrep, active }) {
   const [folders, setFolders] = useState([])        // [{folder,label,videos:[{name,count,ready}]}]
+  const [listErr, setListErr] = useState('')        // 부품 목록을 못 읽은 까닭(읽으면 비운다). '없음'과 구분한다
   const [partIdx, setPartIdx] = useState(0)         // 부품(폴더) 인덱스
   const [selVideo, setSelVideo] = useState(null)    // 선택해서 보고 있는 영상(없으면 기본=첫 학습영상)
   const [confirmDelVid, setConfirmDelVid] = useState(null)   // 삭제 확인 중인 영상 이름
@@ -179,8 +181,10 @@ function AutoLabelView({ onPrep, active }) {
 
   const loadFolders = useCallback(() => {
     api('/api/autolabel/folders').then(d => {
-      if (Array.isArray(d)) setFolders(d)
-      else setAlertMsg(m => m || `부품 목록을 불러오지 못했습니다: ${d.error}`)   // 이미 떠 있는 알림은 덮지 않는다
+      const err = Array.isArray(d) ? '' : `부품 목록을 불러오지 못했습니다: ${d.error}`
+      setListErr(err)
+      if (err) setAlertMsg(m => m || err)           // 이미 떠 있는 알림은 덮지 않는다
+      else setFolders(d)
     })
   }, [])
   const loadSessions = useCallback(() => {
@@ -429,7 +433,7 @@ function AutoLabelView({ onPrep, active }) {
   return (
     // 카드 높이를 flex 로 채운다(매직넘버 calc(100vh - N) 제거 — 탭 바 높이가 바뀌면 어긋났다)
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      {!src ? <p className="al-hint">부품 폴더가 없습니다. (data/bell412/parts/&lt;부품&gt;/videos)</p> : (
+      {!src ? (listErr ? <div className="reg-msg err">{listErr}</div> : <p className="al-hint">부품 폴더가 없습니다. (data/bell412/parts/&lt;부품&gt;/videos)</p>) : (
         // flex-basis 0 으로 높이를 확정해야 자식의 height:100%(프레임 이미지)가 부모 기준으로 풀린다.
         // basis auto 면 이미지가 원본 높이로 커져 페이지가 스크롤된다.
         <div className="al-view" style={{ display: 'flex', flexDirection: 'column', flex: '1 1 0', minHeight: 0, overflow: 'hidden' }}>
@@ -991,8 +995,12 @@ function PartsApp({ onPrep, active }) {
   const loadModels = useCallback(() => {
     fetch('/api/sam2/models').then(r => r.json()).then(d => setModels(d.models || [])).catch(() => {})
   }, [])
+  const [listErr, setListErr] = useState('')         // 부품 목록을 못 읽은 까닭(읽으면 비운다)
   const loadTrain = useCallback(() => {   // 모달 열 때 폴더+라벨 현황 갱신
-    fetch('/api/autolabel/folders').then(r => r.json()).then(setFolders).catch(() => {})
+    api('/api/autolabel/folders').then(d => {
+      if (Array.isArray(d)) { setFolders(d); setListErr('') }
+      else setListErr(`부품 목록을 불러오지 못했습니다: ${d.error}`)   // 보이던 목록은 그대로 둔다
+    })
     // 모델 목록도 같이 받는다. 예전에는 학습이 끝났을 때만 받아서, 처음 들어오면
     // models 가 빈 배열이라 '모델 이력' 버튼 자체가 안 나왔다(저장 모델을 볼 방법이 없었다).
     loadModels()
@@ -1005,7 +1013,8 @@ function PartsApp({ onPrep, active }) {
   // 라벨 1장 이상 생성된 부품만 학습 대상. labeledMap 은 **영상** 단위라 한 부품에 영상이
   // 여럿이면 같은 이름이 여러 줄로 나왔다(Tailrotor_gearbox 2줄, key 중복 경고까지).
   // 학습 산입은 부품 폴더 기준이므로 부품 하나로 묶고 라벨 수만 합친다.
-  const items = Object.values(Object.keys(labeledMap).reduce((acc, video) => {
+  // 부품 폴더를 못 읽었으면 비워 둔다. 영상 이름이 부품 이름 자리에 나와 그대로 학습 대상이 된다.
+  const items = Object.values(Object.keys(folders.length ? labeledMap : {}).reduce((acc, video) => {
     const f = folderOf(video)
     const part = f ? partOf(f.folder) : video
     const cur = acc[part] || { part, labels: 0, videos: 0, trained: true, mtime: 0 }
@@ -1331,8 +1340,9 @@ function PartsApp({ onPrep, active }) {
                 <span className="al-hint" style={{ marginLeft: 'auto' }}>{selected.length}/{items.length}</span>
               </div>
               <div className="tc-list">
+                {listErr && <div className="reg-msg err">{listErr}</div>}
                 {items.length === 0
-                  ? <p className="al-hint">라벨 생성된 부품이 없습니다. 라벨 화면에서 먼저 부품을 탭·라벨 생성하세요.</p>
+                  ? !listErr && <p className="al-hint">라벨 생성된 부품이 없습니다. 라벨 화면에서 먼저 부품을 탭·라벨 생성하세요.</p>
                   : items.map(it => {
                       const on = picked.includes(it.part)
                       const inModel = served ? baseSet.has(it.part) : it.trained   // 현재 서비스 모델 보유 여부
@@ -1361,7 +1371,7 @@ function PartsApp({ onPrep, active }) {
                 <div className="train-bar-state">
                   {(!job || !status) && (
                     <span className="al-hint">
-                      {items.length === 0 ? '라벨 생성된 부품이 없습니다'
+                      {items.length === 0 ? !listErr && '라벨 생성된 부품이 없습니다'
                         : selected.length === 0 ? '학습할 부품을 선택하세요'
                         : `학습 대상 ${selected.length}종 선택됨`}
                     </span>
@@ -1545,7 +1555,7 @@ function CategorySelect({ value, onChange }) {
 
   const cur = cats.find(c => c.id === value)
   const call = async (url, opts) => {
-    const r = await fetch(url, opts).then(x => x.json()).catch(() => ({ error: '요청 실패' }))
+    const r = await api(url, opts)
     if (r.error) { setErr(r.error); return null }
     setErr(''); load(); return r
   }
@@ -1591,7 +1601,7 @@ function CategorySelect({ value, onChange }) {
               </div>
             ))}
           </div>
-          {err && <div className="csel-err">{err}</div>}
+          {(err || listErr) && <div className="csel-err">{err || listErr}</div>}
           <div className="csel-add">
             <input placeholder="새 카테고리 추가" value={adding} onChange={e => setAdding(e.target.value)}
                    onKeyDown={e => { if (e.key === 'Enter') add() }} />
@@ -1613,8 +1623,7 @@ async function uploadVideos(pid, files, onProgress = () => {}, onFile = () => {}
     const tag = files.length > 1 ? ` (${i + 1}/${files.length})` : ''
     onProgress(`영상 업로드 중${tag}: ${f.name}`)
     const fd = new FormData(); fd.append('file', f)
-    const v = await fetch(`/api/parts/${pid}/video`, { method: 'POST', body: fd })
-      .then(x => x.json()).catch(() => ({ error: '업로드 실패' }))
+    const v = await api(`/api/parts/${pid}/video`, { method: 'POST', body: fd })
     if (v.error) { out.push({ name: f.name, ok: false, error: v.error }); continue }
     onProgress(`프레임 추출 중${tag}: ${f.name}`)
     onFile(f.name, { stage: 'extract', count: 0, total: 0 })
@@ -1663,8 +1672,7 @@ function RegisterPart({ editPart, onExitEdit, onSaved, onDeleted }) {
 
   const del3d = async () => {
     setConfirm3d(false)
-    const r = await fetch(`/api/parts/${editPart.id}/model3d`, { method: 'DELETE' })
-      .then(x => x.json()).catch(() => ({ error: '요청 실패' }))
+    const r = await api(`/api/parts/${editPart.id}/model3d`, { method: 'DELETE' })
     if (r.error) { setMsg({ ok: false, text: r.error }); return }
     setM3dGone(true)
     setMsg({ ok: true, text: '3D 모델을 제거했습니다' })
@@ -1723,16 +1731,16 @@ function RegisterPart({ editPart, onExitEdit, onSaved, onDeleted }) {
   const create = async () => {
     setMsg(null); setBusy('부품 등록 중...')
     try {
-      const r = await fetch('/api/parts', {
+      const r = await api('/api/parts', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: finalName, category_id: cat, description: desc })
-      }).then(x => x.json())
+      })
       if (r.error) { setMsg({ ok: false, text: r.error }); return }
       const pid = r.id
       if (m3dFile) {
         setBusy('3D 모델 업로드 중...')
         const fd = new FormData(); fd.append('file', m3dFile)
-        const m = await fetch(`/api/parts/${pid}/model3d`, { method: 'POST', body: fd }).then(x => x.json())
+        const m = await api(`/api/parts/${pid}/model3d`, { method: 'POST', body: fd })
         if (m.error) { setMsg({ ok: false, text: `부품은 등록됐지만 3D 모델 실패: ${m.error}` }); return }
       }
       if (vidFiles.length) {
@@ -1748,8 +1756,6 @@ function RegisterPart({ editPart, onExitEdit, onSaved, onDeleted }) {
         reset(); onSaved?.(r.name); return   // 성공 = 목록에서 방금 등록한 줄을 보여준다
       }
       reset(); onSaved?.(r.name)
-    } catch (e) {
-      setMsg({ ok: false, text: `요청 실패: ${e}` })
     } finally { setBusy('') }
   }
 
@@ -1757,21 +1763,19 @@ function RegisterPart({ editPart, onExitEdit, onSaved, onDeleted }) {
   const save = async () => {
     setMsg(null); setBusy('저장 중...')
     try {
-      const r = await fetch(`/api/parts/${editPart.id}`, {
+      const r = await api(`/api/parts/${editPart.id}`, {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: name.trim(), category_id: cat, description: desc })
-      }).then(x => x.json())
+      })
       if (r.error) { setMsg({ ok: false, text: r.error }); return }
       if (m3dFile) {
         setBusy('3D 모델 업로드 중...')
         const fd = new FormData(); fd.append('file', m3dFile)
-        const m = await fetch(`/api/parts/${editPart.id}/model3d`, { method: 'POST', body: fd }).then(x => x.json())
+        const m = await api(`/api/parts/${editPart.id}/model3d`, { method: 'POST', body: fd })
         if (m.error) { setMsg({ ok: false, text: `정보는 저장됐지만 3D 모델 실패: ${m.error}` }); return }
         setM3dFile(null)
       }
       onSaved?.(name.trim())   // 저장 성공 = 목록으로 복귀(방금 저장한 줄을 강조해서 보여준다)
-    } catch (e) {
-      setMsg({ ok: false, text: `요청 실패: ${e}` })
     } finally { setBusy('') }
   }
 
@@ -1808,8 +1812,7 @@ function RegisterPart({ editPart, onExitEdit, onSaved, onDeleted }) {
 
   const delVideo = async (v) => {
     setConfirmDel(null); setBusy(`${v.stem} 삭제 중...`); setMsg(null)
-    const r = await fetch(`/api/parts/${editPart.id}/video/${encodeURIComponent(v.stem)}`, { method: 'DELETE' })
-      .then(x => x.json()).catch(() => ({ error: '요청 실패' }))
+    const r = await api(`/api/parts/${editPart.id}/video/${encodeURIComponent(v.stem)}`, { method: 'DELETE' })
     setBusy('')
     setMsg(r.error ? { ok: false, text: r.error }
                    : { ok: true, text: `${v.stem} 삭제됨` })
@@ -1819,8 +1822,7 @@ function RegisterPart({ editPart, onExitEdit, onSaved, onDeleted }) {
   // 수정 화면에서 이 부품 자체를 삭제. 목록으로 돌아가지 않고 여기서 끝낼 수 있게 한다.
   const delPart = async () => {
     setConfirmDelPart(false)
-    const r = await fetch(`/api/parts/${editPart.id}`, { method: 'DELETE' })
-      .then(x => x.json()).catch(() => ({ error: '요청 실패' }))
+    const r = await api(`/api/parts/${editPart.id}`, { method: 'DELETE' })
     if (r.error) { setMsg({ ok: false, text: r.error }); return }
     onDeleted?.(editPart.id)          // 목록 갱신 + 편집 상태 해제(사라진 부품 화면이 남지 않게)
   }
@@ -2060,6 +2062,7 @@ function RegisterPart({ editPart, onExitEdit, onSaved, onDeleted }) {
 function PartList({ onEdit, onDeleted, active, flash, onFlashDone }) {
   const [rows, setRows] = useState([])
   const [loaded, setLoaded] = useState(false)
+  const [listErr, setListErr] = useState('')         // 목록을 못 읽은 까닭(읽으면 비운다)
   const [msg, setMsg] = useState(null)
   const [confirmDel, setConfirmDel] = useState(null)
   // 부품 정렬(최근 등록순/이름순). 여기가 기준이고, 오토라벨 부품 패널·학습 선택이 이 값을 따라간다.
@@ -2067,9 +2070,10 @@ function PartList({ onEdit, onDeleted, active, flash, onFlashDone }) {
   const changeSort = (m) => { setSortMode(m); try { localStorage.setItem(PART_SORT_KEY, m) } catch { /* 저장 실패해도 정렬은 동작 */ } dispatchEvent(new Event('partsortchange')) }
 
   const load = useCallback(() => {
-    fetch('/api/parts').then(r => r.json())
-      .then(d => { setRows(d.parts || []); setLoaded(true) })
-      .catch(() => setLoaded(true))
+    api('/api/parts').then(d => {
+      if (d.parts) { setRows(d.parts); setLoaded(true); setListErr('') }
+      else setListErr(`부품 목록을 불러오지 못했습니다: ${d.error}`)   // 보이던 목록은 그대로 둔다
+    })
   }, [])
   useEffect(() => { load() }, [load])
   // 이 탭이 활성될 때마다 갱신. 탭은 언마운트되지 않으므로(keep-alive) 명시적으로 다시 읽어야
@@ -2086,7 +2090,7 @@ function PartList({ onEdit, onDeleted, active, flash, onFlashDone }) {
 
   const doDelete = async (p) => {
     setConfirmDel(null)
-    const r = await fetch(`/api/parts/${p.id}`, { method: 'DELETE' }).then(x => x.json()).catch(() => ({ error: '요청 실패' }))
+    const r = await api(`/api/parts/${p.id}`, { method: 'DELETE' })
     if (r.error) setMsg({ ok: false, text: r.error })
     else { setMsg({ ok: true, text: `${p.name} 삭제됨` }); onDeleted?.(p.id); load() }
   }
@@ -2105,10 +2109,11 @@ function PartList({ onEdit, onDeleted, active, flash, onFlashDone }) {
           <option value="name">이름순</option>
         </select>
       </div>
-      <p className="tab-sub">등록된 부품입니다. 수정을 누르면 등록 화면에서 정보·영상을 관리합니다. (총 {rows.length}개)</p>
+      <p className="tab-sub">등록된 부품입니다. 수정을 누르면 등록 화면에서 정보·영상을 관리합니다.{loaded && ` (총 ${rows.length}개)`}</p>
       {msg && <div className={`reg-msg ${msg.ok ? 'ok' : 'err'}`}>{msg.text}</div>}
+      {listErr && <div className="reg-msg err">{listErr}</div>}
       {!loaded ? (
-        <div className="list-empty">불러오는 중...</div>
+        !listErr && <div className="list-empty">불러오는 중...</div>
       ) : rows.length === 0 ? (
         <div className="list-empty">등록된 부품이 없습니다. ‘부품 등록’ 탭에서 추가하세요.</div>
       ) : (
