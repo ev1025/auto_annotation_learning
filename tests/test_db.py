@@ -1,10 +1,14 @@
 # -*- coding: utf-8 -*-
 """파일 -> DB 색인(migrate_from_files)과 DB 접속 문자열(session)."""
+import json
 import os
 import shutil
 import subprocess
 import sys
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 from sqlalchemy.engine import make_url
@@ -31,6 +35,31 @@ class SyncPart(unittest.TestCase):
         (_env.config.PARTS_ROOT / "empty" / "videos").mkdir(parents=True)
         m.sync_part("empty")
         self.assertEqual(0, reads.counts()["parts"])
+
+    def test_overlapping_syncs_end_with_the_last_files(self):
+        _env.make_part("gear")
+        _env.make_part("nut")
+        shots, real = _env.config.AUTOLABELS / "gear" / "shots.json", m.frames_dir_for
+        for frame in ("0", "1"):                         # DB 에 행이 없을 때, 이미 있을 때
+            want = {"v1": {frame: [[0.5, 0.5, 1]]}}
+            read, runs = threading.Event(), []
+
+            def slow(*a):                                # 처음 것은 옛 shots.json 을 읽은 채로 가장 늦게 끝난다
+                runs.append(a)
+                if len(runs) == 1:
+                    read.set()
+                    time.sleep(0.3)
+                return real(*a)
+
+            with self.subTest(frame):
+                with mock.patch.object(m, "frames_dir_for", slow), ThreadPoolExecutor(6) as ex:
+                    ex.submit(m.sync_part, "gear")
+                    self.assertTrue(read.wait(5))
+                    shots.write_text(json.dumps(want), encoding="utf-8")
+                    list(ex.map(m.sync_part, ["gear", "nut"] * 2 + ["gear"]))
+                self.assertEqual(want, reads.load_shots())
+                self.assertEqual(2, reads.counts()["parts"])     # 다른 부품의 결과를 제 것으로 알면 빠진다
+                self.assertLess(len(runs), 6)            # 기다리던 것끼리는 한 번으로 끝낸다
 
     def test_models_and_engine_exist_once(self):
         self.assertIs(reads.Part, m.Part)

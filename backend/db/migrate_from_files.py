@@ -20,6 +20,8 @@ import argparse
 import json
 import re
 import sys
+import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -293,9 +295,26 @@ _EMPTY_STATS = dict(parts=0, parts_new=0, videos=0, videos_new=0, videos_del=0, 
                     frames_del=0, ann=0, ann_new=0, ann_gone=0, ann_ref=0, runs=0, runs_new=0, active=None)
 
 
+# 겹쳐 돌면 같은 행을 둘 다 넣다 한쪽이 통째로 버려지거나, 옛 파일을 읽은 쪽이 늦게 끝나 새 내용을 덮는다.
+# ponytail: 부품을 가리지 않는 잠금 하나. 다른 부품끼리 기다리는 것이 느껴지면 부품마다 나눈다(이름 변경은 두 이름을 함께 잠가야 한다).
+_SYNC_LOCK = threading.Lock()
+_SYNCED = {}                          # 부품 -> (마지막 동기화를 시작한 때, 결과)
+
+
 def sync_part(part_name: str) -> dict | None:
     """부품 하나(폴더명=클래스명)를 DB 에 동기화. 라벨 생성 직후 호출.
     반환: 통계 dict (실패 시 None)."""
+    asked = time.monotonic()
+    with _SYNC_LOCK:
+        began, stats = _SYNCED.get(part_name, (asked, None))
+        if began <= asked:            # 아니면 기다리는 사이 시작한 동기화가 이번에 바뀐 파일까지 읽었다
+            began = time.monotonic()
+            stats = _sync_part(part_name)
+            _SYNCED[part_name] = began, stats
+        return stats
+
+
+def _sync_part(part_name: str) -> dict | None:
     try:
         pdir = PARTS_ROOT / part_name
         if not pdir.is_dir():
