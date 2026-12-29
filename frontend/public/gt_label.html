@@ -247,6 +247,8 @@ const keyOf = (c) => c.stem + "|" + c.idx;
 const frameUrl = (c, w) => "/api/gt/frame?stem=" + encodeURIComponent(c.stem) + "&idx=" + c.idx +
                            (w ? "&w=" + w : "");
 const savedName = (c) => c.stem + "_" + String(c.idx).padStart(5, "0");
+// 라벨 화면에 떠 있는 프레임. 응답을 기다리는 동안 다른 프레임으로 넘겼는지 볼 때도 쓴다
+const curKey = () => (S.part && S.list[S.i] ? S.part + "|" + keyOf(S.list[S.i]) : null);
 const clamp01 = (v) => Math.min(Math.max(v, 0), 1);
 const NLQ = String.fromCharCode(10);    // 확인창 줄바꿈
 
@@ -263,6 +265,7 @@ let draftSending = false;
 
 function touch() {                 // 박스가 바뀔 때마다 호출
   S.dirty = true;
+  S.seq += 1;                      // 읽어 오던 정답은 이제 옛것이다
   mark();
   if (draftT) { clearTimeout(draftT); }
   draftT = setTimeout(() => { draftT = null; flushDraft(); }, 500);
@@ -270,10 +273,8 @@ function touch() {                 // 박스가 바뀔 때마다 호출
 
 function flushDraft() {            // 지금 프레임을 큐에 넣는다(기다리지 않는다)
   if (draftT) { clearTimeout(draftT); draftT = null; }
-  if (!S.dirty) { return; }
-  const c = S.list[S.i];
-  if (!c || !S.part) { return; }
-  const key = S.part + "|" + c.stem + "|" + c.idx;
+  const c = S.list[S.i], key = curKey();
+  if (!S.dirty || !key) { pumpDrafts(); return; }    // 고친 것이 없어도 끊겨서 남은 것은 다시 보낸다
   draftQ = draftQ.filter((x) => x.key !== key);      // 같은 프레임은 최신 것만 보낸다
   draftQ.push({ key: key, part: S.part, stem: c.stem, idx: c.idx,
                 name: savedName(c), boxes: S.boxes.map((b) => b.slice()) });
@@ -282,23 +283,18 @@ function flushDraft() {            // 지금 프레임을 큐에 넣는다(기�
 }
 
 async function pumpDrafts() {
-  if (draftSending) { return; }
+  if (draftSending || !draftQ.length) { return; }
   draftSending = true;
   try {
     while (draftQ.length) {
-      const it = draftQ.shift();
+      const it = draftQ[0];        // 답을 받을 때까지 큐에 둔다. 먼저 빼면 끊긴 순간 그 박스를 잃는다
       const r = await post("/api/gt/draft",
                            { part: it.part, stem: it.stem, idx: it.idx, boxes: it.boxes });
-      if (r.error) {
-        say(r.error);
-        if (r.offline) { break; }    // 끊긴 채로 계속 보내면 남은 저장분까지 잃는다
-        continue;
-      }
-      const cur = S.list[S.i];
+      if (r.offline) { say(r.error); break; }        // 큐에 남겨 두고 다음에 보낸다(flushDraft)
+      draftQ = draftQ.filter((x) => x !== it);
+      if (r.error) { say(r.error); continue; }
       // 지금 보고 있는 프레임이 저장된 것일 때만 "저장됨" 을 켠다
-      if (cur && S.part === it.part && cur.stem === it.stem && cur.idx === it.idx) {
-        S.savedMark = true;
-      }
+      if (curKey() === it.key) { S.savedMark = true; }
       mark();
     }
   } finally {
@@ -327,11 +323,12 @@ function refreshCounts() {
   }, 400);
 }
 
-async function drainDrafts() {     // 내보내기 직전에만 실제로 기다린다
+async function drainDrafts() {     // 내보내기 직전에만 실제로 기다린다. 끊겨서 못 보낸 것이 남으면 false
   flushDraft();
-  while (draftSending || draftQ.length) {
+  while (draftSending) {
     await new Promise((r) => setTimeout(r, 60));
   }
+  return !draftQ.length;
 }
 
 function mark() {                  // 저장 상태 표시(자동이라 버튼이 아니라 위치 옆에)
@@ -348,12 +345,13 @@ const S = {
   sel: {},              // 부품 -> Set(key)
   list: [], i: 0,       // 라벨 대상(사람이 고른 프레임)
   boxes: [], act: -1,   // 정규화 [cx, cy, w, h]
-  dirty: false
+  dirty: false, seq: 0  // seq: 프레임을 열거나 박스를 고칠 때마다 는다. 달라졌으면 늦은 응답이다
 };
 
 async function load(keepPart) {
   const d = await api("/api/gt/collect/result");
   if (d.error) { say(d.error); return; }
+  flushDraft();                    // 읽는 동안 고친 것은 목록이 바뀌기 전에 넣는다
   S.data = d;
   S.sel = {};
   Object.keys(d.cands || {}).forEach((p) => {
@@ -546,20 +544,25 @@ async function renderLab() {
   $("tabPick").setAttribute("aria-pressed", "false");
   $("tabLab").setAttribute("aria-pressed", "true");
   S.list = selList();
+  // 앞 프레임의 박스 · 되돌리기 · 끌던 것을 비운다. 남겨 두면 정답을 읽는 동안 고친 것이 이 프레임에 저장된다
+  S.boxes = []; S.act = -1; S.undo = []; S.dirty = false; S.savedMark = false; drag = null;
+  S.seq += 1;
   if (!S.list.length) {
     $("labPos").textContent = "-";
     $("im").removeAttribute("src"); $("ov").innerHTML = "";
     return;
   }
   S.i = Math.min(Math.max(S.i, 0), S.list.length - 1);
-  const c = S.list[S.i];
+  const c = S.list[S.i], seq = S.seq;
   $("labPos").textContent = (S.i + 1) + " / " + S.list.length;
   $("im").src = frameUrl(c, 0);
-  const g = await api("/api/gt/label?part=" + encodeURIComponent(S.part) +
+  drawBoxes();
+  const g = draftQ.find((x) => x.key === curKey()) ||      // 아직 못 보낸 것이 있으면 서버 값은 옛것이다
+            await api("/api/gt/label?part=" + encodeURIComponent(S.part) +
                       "&stem=" + encodeURIComponent(c.stem) + "&idx=" + c.idx);
+  if (S.seq !== seq) { return; }        // 읽는 동안 다른 프레임으로 넘겼거나 박스를 고쳤다
   S.boxes = (g.boxes || []).map((b) => b.slice());
   S.act = S.boxes.length ? 0 : -1;
-  S.dirty = false;
   S.savedMark = (g.src === "draft");    // 이미 자동 저장분이 있는 프레임이면 그렇다고 표시
   drawBoxes();
 }
@@ -685,9 +688,13 @@ $("ov").addEventListener("pointerup", async (ev) => {
 });
 
 async function tap(nx, ny) {
-  const c = S.list[S.i];
+  const c = S.list[S.i], key = curKey();
   if (!c) { return; }
   const r = await post("/api/gt/tap", { stem: c.stem, idx: c.idx, points: [[nx, ny, 1]] });
+  if (curKey() !== key) {               // 그대로 넣으면 지금 보고 있는 프레임의 정답이 된다
+    say(savedName(c) + ": 결과가 오기 전에 넘겨서 박스를 넣지 않았습니다. 그 프레임에서 다시 누르세요.");
+    return;
+  }
   if (r.error) { say(r.error); return; }
   // 마스크 겹친 그림(r.combo)으로 프레임을 갈아치우지 않는다.
   // 두 가지 문제가 있었다. ①서버(_b64)가 이미 "data:image/jpeg;base64," 를 붙여 주는데
@@ -707,7 +714,7 @@ async function tap(nx, ny) {
 
 async function exportGT() {
   // 자동 저장은 초안까지만 한다. 이 버튼이 평가용 파일(images·labels)을 만든다.
-  await drainDrafts();
+  if (!(await drainDrafts())) { return; }    // 못 보낸 박스를 빼고 내보내지 않는다
   const b = $("btnExport");
   b.disabled = true; b.textContent = "내보내는 중";
   try {
@@ -735,32 +742,33 @@ async function exportGT() {
 async function dropFrame() {
   // 박스만 비우는 것("박스 지우기")과 다르다. 이 프레임을 이 부품 작업에서 통째로 뺀다.
   // 되돌릴 수 없어(파일·초안 삭제) 한 번 묻는다.
-  const c = S.list[S.i];
+  const c = S.list[S.i], part = S.part, key = curKey();
   if (!c) { return; }
-  if (!window.confirm(S.part + " · " + savedName(c) + NLQ +
+  if (!window.confirm(part + " · " + savedName(c) + NLQ +
                       "이 이미지를 목록에서 지웁니다. GT 파일과 작업분이 삭제됩니다.")) { return; }
   const b = $("btnDrop");
   b.disabled = true;
   try {
     // 큐에 이 프레임 저장분이 남아 있으면 지운 뒤 되살아난다. 먼저 비운다.
-    draftQ = draftQ.filter((x) => x.key !== (S.part + "|" + c.stem + "|" + c.idx));
+    draftQ = draftQ.filter((x) => x.key !== key);
     S.dirty = false;
-    const r = await post("/api/gt/drop", { part: S.part, stem: c.stem, idx: c.idx });
+    const r = await post("/api/gt/drop", { part: part, stem: c.stem, idx: c.idx });
     if (r.error) { say(r.error); return; }
     // 선택에서도 빼고 서버에 남긴다(선택은 실행별 파일이라 따로 저장해야 한다)
-    S.sel[S.part].delete(keyOf(c));
+    S.sel[part].delete(keyOf(c));
     const rs = await post("/api/gt/select",
-                          { run: S.data.run, part: S.part, keys: Array.from(S.sel[S.part]) });
+                          { run: S.data.run, part: part, keys: Array.from(S.sel[part]) });
     if (rs.error) { say(rs.error); }
     // 목록에서 즉시 빼고(렌더가 이걸 본다) 장수는 서버에서 다시 받는다
     const nm = savedName(c);
     ["saved", "drafts", "pending"].forEach((k) => {
-      const arr = (S.data[k] || {})[S.part];
+      const arr = (S.data[k] || {})[part];
       if (arr) { const at = arr.indexOf(nm); if (at >= 0) { arr.splice(at, 1); } }
     });
     S.savedMark = false;
     refreshCounts();
-    if (S.i > 0) { S.i -= 1; }        // 목록이 줄어드니 한 칸 앞으로
+    if (curKey() === key) { S.dirty = false; } else { flushDraft(); }   // 지우는 동안 넘겨서 그린 것은 저장한다
+    if (S.part === part && S.i > 0) { S.i -= 1; }        // 목록이 줄어드니 한 칸 앞으로
     render();                          // 부품 목록까지 다시 그린다(마지막 장이면 부품이 빠진다)
   } finally {
     b.disabled = false;
@@ -775,7 +783,7 @@ function delGT() {
 }
 
 $("tabPick").onclick = () => { flushDraft(); S.mode = "pick"; render(); };
-$("tabLab").onclick = () => { S.mode = "label"; S.i = 0; render(); };
+$("tabLab").onclick = () => { flushDraft(); S.mode = "label"; S.i = 0; render(); };
 $("partSel").onchange = (e) => { flushDraft(); S.part = e.target.value; S.i = 0; render(); };
 $("btnClear").onclick = () => {
   S.sel[S.part].clear(); autoSaveSel(S.part); renderPick(); counters();
@@ -797,8 +805,9 @@ document.addEventListener("keydown", (e) => {
   if (S.mode !== "label") { return; }
   const b = S.boxes[S.act];
   // 방향키만 = 프레임 이동. Shift = 박스 이동, Alt = 박스 크기(마우스로 맞추기 어려운 1~2px 조정)
-  if (b && (e.shiftKey || e.altKey) && e.key.indexOf("Arrow") === 0) {
+  if ((e.shiftKey || e.altKey) && e.key.indexOf("Arrow") === 0) {
     e.preventDefault();
+    if (!b) { return; }          // 정답을 읽는 중이면 아직 박스가 없다. 프레임을 넘기거나 브라우저가 뒤로 가지 않게 한다
     const d = 0.002 * (e.ctrlKey ? 5 : 1);
     const dx = e.key === "ArrowLeft" ? -d : e.key === "ArrowRight" ? d : 0;
     const dy = e.key === "ArrowUp" ? -d : e.key === "ArrowDown" ? d : 0;
