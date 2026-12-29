@@ -105,8 +105,8 @@ def sync_part_dir(s, pdir: Path, stats: dict) -> None:
     if not vdir.exists():
         return
     vids = sorted(v for v in vdir.iterdir() if v.suffix.lower() in {".mp4", ".mov", ".avi", ".mkv"})
-    if vids:
-        part = s.query(Part).filter_by(name=pdir.name).first()
+    part = s.query(Part).filter_by(name=pdir.name).first()
+    if vids or part:                  # 마지막 영상을 지운 부품도 아래 정리까지 가야 유령 영상 행이 안 남는다
         if not part:
             part = Part(name=pdir.name, folder=rel(pdir))
             s.add(part)
