@@ -40,17 +40,19 @@ rows = []
 for pt in sorted(glob.glob(str(out / "runs" / "*" / "weights" / "best.pt"))):
     name = Path(pt).parents[1].name
     onnx = Path(pt).with_suffix(".onnx")
+    onnx_err = None
     if not onnx.exists():
         try:
             YOLO(pt).export(format="onnx", imgsz=640, device="cpu")
-        except Exception:
-            pass
+        except Exception as e:
+            onnx_err = {"error": type(e).__name__}
+            print(f"  ONNX 변환 실패({name}): {type(e).__name__}: {e}", flush=True)
     row = {"model": name}
     for key, mp, dev in [("torch_gpu", pt, 0), ("torch_cpu", pt, "cpu"),
                          ("onnx_cpu", str(onnx) if onnx.exists() else None, "cpu"),
                          ("onnx_gpu", str(onnx) if (onnx.exists() and GPU_ONNX) else None, 0)]:
         if mp is None:
-            row[key] = None; continue
+            row[key] = onnx_err; continue
         try:
             row[key] = measure(mp, dev)
         except Exception as e:

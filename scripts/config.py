@@ -1,10 +1,7 @@
-"""config.py - 파이프라인 전역 설정 (경로 / 클래스 / 임계값).
+"""config.py - 파이프라인 전역 설정 (경로 / 학습 기본값).
 
-실행 스크립트들(labeling/auto_labeling, training/train_pipeline, serving/api_server)가
-공통으로 참조하는 값을 한 곳에 모은다.
-- 경로를 각 스크립트에 하드코딩하지 않고 여기서만 바꾸면 전체 파이프라인이 따라오도록 모듈화.
-- 숫자로 시작하는 실행 스크립트(1_, 2_, 3_)는 파이썬 식별자 규칙상 import 가 불가능하므로,
-  '공유 상수'는 import 가능한 이 모듈(config.py)에 둔다.
+backend/autolearning · backend/db · deploy · scripts/experiments 가 공통으로 참조하는 값을 한 곳에 모은다.
+- 경로를 각 파일에 하드코딩하지 않고 여기서만 바꾸면 전체 파이프라인이 따라오도록 모듈화.
 """
 import os
 from pathlib import Path
@@ -27,17 +24,11 @@ YOLO_SERVER_URL = os.environ.get("YOLO_SERVER_URL", f"http://127.0.0.1:{YOLO_SER
 
 # --- 데이터셋 경로 ---
 DATA_DIR = BASE_DIR / "data"          # 모든 데이터(원본·데이터셋·등록영상)의 단일 루트
-DATA_YAML = BASE_DIR / "data.yaml"
 PARTS_ROOT = DATA_DIR / "bell412"     # 부품 폴더(<부품>/videos · gt · 3d)의 상위
 VIDEO_EXT = {".mp4", ".avi", ".mov", ".mkv"}   # 등록·평가 영상 확장자(소문자 비교용)
 # 라벨·프레임 저장소(results/<트리>/<부품>/{images,labels,boxs}).
 # 밝기보정(톤매핑) 프레임으로 학습할 때만 XR_AUTOLABELS=autolabels_tm 으로 트리를 바꾼다
 AUTOLABELS = BASE_DIR / "results" / (os.environ.get("XR_AUTOLABELS") or "autolabels")
-
-# --- 임계값 ---
-AUTO_LABEL_CONF = 0.6   # 자동 라벨링: 이 값 이상만 '정답'으로 신뢰
-
-# --- 모델 릴리스(버전 보관·배포 게이트·롤백) ---
 
 # --- 학습 하이퍼파라미터 기본값 ---
 # 부품 34클래스 재벤치(results/bench/20260805_173149, v8·11·26 × n·s·m)로 선정:
@@ -51,8 +42,7 @@ AUTO_LABEL_CONF = 0.6   # 자동 라벨링: 이 값 이상만 '정답'으로 신
 PRETRAINED = "yolo11m.pt"  # base_model 이 없을 때 전이학습 시작점(자동 다운로드)
 EPOCHS = 100
 IMG_SIZE = 640
-BATCH = 16
-# 대시보드 학습(부품 멀티클래스)의 배치. 위 BATCH 는 구 파이프라인용이라 따로 둔다.
+# 대시보드 학습(부품 멀티클래스)의 배치.
 # 기본값은 실제로 학습을 돌리는 기기(Thor 통합메모리 122GB, 서버 RTX5090 32GB)에 맞춘다.
 # 메모리가 작은 개발 PC 에서는 환경변수로 낮춰서 띄운다.
 #   Thor / RTX 5090 + 11m : 32      RTX 4060 8GB + 11m : 4 (XR_TRAIN_BATCH=4)

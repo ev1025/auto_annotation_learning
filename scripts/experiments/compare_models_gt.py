@@ -12,6 +12,7 @@ GT 위치 (부품별, 사람이 그린 단일클래스 라벨)
 평가 방법
   - 모델의 클래스 순서에 맞춰 GT 라벨의 클래스 인덱스를 바꿔 붙인다(부품 -> 그 모델의 인덱스).
   - GT 가 있는 부품만 평가한다. GT 없는 부품(예: medicine)은 '미측정'으로 남긴다.
+  - 평가셋은 eval_gt.py 와 같은 함수로 만든다(라벨 없는 이미지는 제외).
   - conf 임계값을 따로 주지 않는다(ultralytics 기본 0.001) -> PR 커브 전 구간으로 AP 산출.
     운영 임계값(추론서버 0.7)과 다른 값이며, 지표 규격(IoU 0.5)은 mAP50 이 그 값이다.
 
@@ -22,7 +23,6 @@ GT 위치 (부품별, 사람이 그린 단일클래스 라벨)
       results/experiments/train_multi/260818_191737/model/best.pt
 결과: results/experiments/compare_gt/<시각>/{summary.txt,results.json}
 """
-import glob
 import json
 import os
 import sys
@@ -30,48 +30,11 @@ from datetime import datetime
 from pathlib import Path
 
 BASE = Path(os.environ.get("XR_BASE") or Path(__file__).resolve().parents[2])
-sys.path.insert(0, str(BASE / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import eval_gt   # noqa: E402
+
+eval_gt.PARTS_ROOT = BASE / "data" / "bell412"      # XR_BASE 로 자료 자리를 옮겨도 그쪽 GT 를 쓴다
 OUT = BASE / "results" / "experiments" / "compare_gt"
-
-
-def gt_parts():
-    """GT 를 가진 부품 목록."""
-    return sorted(Path(p).parents[1].name for p in glob.glob(str(BASE / "data/bell412/*/gt/images")))
-
-
-def build_gt(rundir, names):
-    """모델의 클래스 순서(names)에 맞춘 통합 GT 폴더 + yaml 을 만든다."""
-    gi, gl = rundir / "_gt/images", rundir / "_gt/labels"
-    gi.mkdir(parents=True, exist_ok=True)
-    gl.mkdir(parents=True, exist_ok=True)
-    idx = {c: i for i, c in enumerate(names)}
-    used, n = [], 0
-    for part in gt_parts():
-        if part not in idx:                       # 그 모델이 모르는 부품은 평가 대상이 아니다
-            continue
-        src = BASE / "data/bell412" / part / "gt"
-        for ip in sorted(glob.glob(str(src / "images/*"))):
-            ip = Path(ip)
-            if ip.suffix.lower() not in (".jpg", ".jpeg", ".png"):
-                continue
-            dst = gi / f"{part}__{ip.stem}{ip.suffix}"
-            if not dst.exists():
-                os.symlink(ip.resolve(), dst)
-            lines = []
-            lp = src / "labels" / f"{ip.stem}.txt"
-            if lp.exists():
-                for line in lp.read_text(encoding="utf-8").splitlines():
-                    f = line.split()
-                    if len(f) == 5:
-                        lines.append(f"{idx[part]} {f[1]} {f[2]} {f[3]} {f[4]}")
-            (gl / f"{part}__{ip.stem}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
-            n += 1
-        used.append(part)
-    nb = "\n".join(f"  {i}: {c}" for i, c in enumerate(names))
-    y = rundir / "gt.yaml"
-    y.write_text(f"path: {(rundir / '_gt').resolve().as_posix()}\ntrain:\n  - images\nval:\n  - images\nnames:\n{nb}\n",
-                 encoding="utf-8")
-    return y, n, used
 
 
 def main(paths):
@@ -87,17 +50,19 @@ def main(paths):
             continue
         m = YOLO(str(w))
         names = [m.names[i] for i in sorted(m.names)]
-        gy, n_gt, used = build_gt(rundir / w.parent.parent.name, names)
+        gy, gt = eval_gt.build_dataset(eval_gt.gt_parts(), m.names,
+                                       (rundir / w.parent.parent.name / "_gt").resolve())
         r = m.val(data=str(gy), imgsz=640, device=0, verbose=False,
                   project=str(rundir / "val"), name=w.parent.parent.name, exist_ok=True)
         per = {}
         try:
             for i, ci in enumerate(r.box.ap_class_index):
                 per[names[int(ci)]] = round(float(r.box.ap50[i]), 4)
-        except Exception:
-            pass
+        except Exception as e:
+            per["error"] = type(e).__name__
+            print(f"  클래스별 AP50 실패: {type(e).__name__}: {e}")
         rows.append({"weights": str(w), "run": w.parent.parent.name, "classes": names,
-                     "gt_images": n_gt, "gt_parts": used,
+                     "gt_images": gt["images"], "gt_parts": gt["parts"],
                      "map50": round(float(r.box.map50), 4), "map5095": round(float(r.box.map), 4),
                      "precision": round(float(r.box.mp), 4), "recall": round(float(r.box.mr), 4),
                      "per_class_ap50": per,
