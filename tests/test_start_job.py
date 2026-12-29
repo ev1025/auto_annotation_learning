@@ -42,8 +42,9 @@ class StartJob(unittest.TestCase):
     def test_lock_released_when_thread_cannot_start(self):
         with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("no thread")), \
                 self.assertLogs(sa.logger, "ERROR"):
-            self.assertIn("no thread", sa.start_job(lambda jid: None)["error"])
+            self.assertIn("no thread", sa.start_job(lambda jid: None, active={"kind": "t"})["error"])
         self.assertFalse(sa._BUSY["on"])
+        self.assertEqual({}, sa.active_job())
 
 
 if __name__ == "__main__":

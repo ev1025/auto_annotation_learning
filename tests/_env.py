@@ -22,6 +22,7 @@ TMP = Path(tempfile.mkdtemp(prefix="xr_test_")).resolve()
 os.environ["XR_DB_URL"] = "sqlite+pysqlite:///" + (TMP / "test.db").as_posix()
 os.environ["YOLO_SERVER_URL"] = "http://127.0.0.1:9"      # 받는 곳이 없는 포트. 실제 추론 서버를 부르지 않는다
 os.environ["METAWORKS_DIR"] = str(TMP / "metaworks")
+os.environ["YOLO_OFFLINE"] = "true"                       # ultralytics 가 import 할 때 하는 외부 DNS 조회를 막는다
 os.environ.pop("XR_AUTOLABELS", None)
 
 (TMP / "scripts").mkdir()

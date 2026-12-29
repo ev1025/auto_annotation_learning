@@ -360,6 +360,7 @@ def start_job(target, *args, active=None, **state):
             _ACTIVE.update(job=jid, **active)
         threading.Thread(target=target, args=(jid, *args), daemon=True).start()
     except Exception as e:   # noqa: BLE001 - 여기서 실패하면 잠금을 풀 작업이 없다
+        JOBS.pop(jid, None)  # 남겨 두면 active_job 이 돌지 않는 작업을 '진행 중' 으로 알린다
         _BUSY["on"] = False
         logger.exception("작업 시작 실패")
         return {"error": f"작업을 시작하지 못했습니다: {type(e).__name__}: {e}"}
