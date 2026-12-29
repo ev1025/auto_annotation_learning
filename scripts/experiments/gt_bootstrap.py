@@ -18,6 +18,8 @@ import random
 import sys
 from pathlib import Path
 
+from gt_viewer import iou
+
 BASE = Path(__file__).resolve().parents[2]
 PREDS = BASE / "scripts" / "gt_preds.js"
 N_BOOT = 2000
@@ -28,15 +30,6 @@ def load():
     """gt_preds.js 에서 window.D 의 JSON 만 떼어 읽는다."""
     s = PREDS.read_text(encoding="utf-8")
     return json.loads(s[s.index("{"):s.rstrip().rstrip(";").rindex("}") + 1])
-
-
-def iou(a, b):
-    x1, y1 = max(a[0], b[0]), max(a[1], b[1])
-    x2, y2 = min(a[2], b[2]), min(a[3], b[3])
-    if x2 <= x1 or y2 <= y1:
-        return 0.0
-    i = (x2 - x1) * (y2 - y1)
-    return i / ((a[2]-a[0])*(a[3]-a[1]) + (b[2]-b[0])*(b[3]-b[1]) - i)
 
 
 def hit_vector(data, exp_id, model, conf):
