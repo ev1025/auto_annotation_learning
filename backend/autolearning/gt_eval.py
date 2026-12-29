@@ -23,7 +23,6 @@ import re
 import shutil
 import sys
 import threading
-import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -57,8 +56,7 @@ REPORT_CONF = CURVE_CONF_DEFAULT
 CURVE_CONF = 0.001             # PR 곡선을 그릴 하한(이 이상 전 구간)
 EVAL_IMGSZ = config.IMG_SIZE   # 학습과 같은 입력 크기로 재야 의미가 있다
 
-PARTS_ROOT = config.DATA_DIR / "bell412"
-GT_VIDEO_DIR = PARTS_ROOT / "_gt_videos"
+GT_VIDEO_DIR = config.PARTS_ROOT / "_gt_videos"
 GT_ROOT = config.BASE_DIR / "results" / "GT"                 # 채점(평가) 결과 상위 폴더
 EVAL_ROOT = GT_ROOT / "eval"         # 채점 결과(run 별) - mAP_Test 가 읽고 쓴다
 # GT 만들기 전용(프레임 표본 -> 배포모델 스캔 -> 사람이 박스 확정). 채점은 이 둘을 읽지 않으므로
@@ -67,7 +65,6 @@ BUILD_ROOT = config.BASE_DIR / "results" / "gt_build"
 FRAMES_ROOT = BUILD_ROOT / "frames"  # 선정 프레임 표본
 SCAN_ROOT = BUILD_ROOT / "scan"      # 배포모델 스캔
 KEEP_EVAL_RUNS = 2          # 최근 2개 보관(무한 누적 방지 + 재채점해도 직전 결과가 즉시 안 깨지게)
-VIDEO_EXT = {".mp4", ".avi", ".mov", ".mkv"}
 
 _CUT_LOCK = threading.Lock()   # 같은 영상을 두 요청이 동시에 자르면 반쪽 파일이 남는다
 
@@ -87,9 +84,10 @@ def _wr(p, img, q=95):
 
 
 def _safe_name(s):
-    """경로 조작 방지. 부품명·영상 stem 이 쿼리·본문으로 들어오므로 구분자를 막는다."""
+    """경로 조작 방지. 부품명·영상 stem 이 쿼리·본문으로 들어오므로 구분자를 막는다.
+    콜론은 윈도우에서 다른 드라이브(D:x)로 나가고, "." 은 상위 폴더 자신을 가리킨다."""
     s = str(s or "").strip()
-    if not s or "/" in s or "\\" in s or ".." in s:
+    if not s or s == "." or "/" in s or "\\" in s or ":" in s or ".." in s:
         return None
     return s
 
@@ -98,7 +96,7 @@ def _videos():
     if not GT_VIDEO_DIR.exists():
         return []
     return sorted(p for p in GT_VIDEO_DIR.iterdir()
-                  if p.is_file() and p.suffix.lower() in VIDEO_EXT)
+                  if p.is_file() and p.suffix.lower() in config.VIDEO_EXT)
 
 
 def _video_of(stem):
@@ -291,18 +289,12 @@ def start_scan(stems, step=15, conf=0.10):
     unknown = [s for s in stems if not _video_of(s)]
     if unknown:
         return {"error": f"평가영상을 찾지 못했습니다: {', '.join(unknown)}"}
-    with sa._LOCK:
-        # 학습·전파와 GPU 를 동시에 물면 OOM 이다. 기존의 '한 번에 한 잡' 규칙을 그대로 따른다
-        if sa._BUSY["on"]:
-            return {"error": "이미 실행 중입니다."}
-        sa._BUSY["on"] = True
-    jid = uuid.uuid4().hex[:8]
-    sa.JOBS[jid] = {"stage": "scan", "running": True, "error": None,
-                    "done": 0, "total": 0, "note": "준비 중"}
-    threading.Thread(target=_run_scan,
-                     args=(jid, stems, max(1, int(step or 15)), float(conf or 0.10)),
-                     daemon=True).start()
-    return {"job": jid}
+    try:
+        step, conf = max(1, int(step or 15)), float(conf or 0.10)
+    except (TypeError, ValueError):
+        return {"error": "step / conf 가 숫자가 아닙니다."}
+    # 학습·전파와 GPU 를 동시에 물면 OOM 이다. 기존의 '한 번에 한 잡' 규칙을 그대로 따른다
+    return sa.start_job(_run_scan, stems, step, conf, stage="scan", done=0, total=0, note="준비 중")
 
 
 # ==================== 2.5 스캔 결과 조회 ====================
@@ -331,7 +323,7 @@ def scan_result(run=None, parts=None, min_conf=0.0):
 
 # ==================== 2.6 GT 현황 ====================
 def _gt_dirs(part):
-    g = PARTS_ROOT / part / "gt"
+    g = config.PARTS_ROOT / part / "gt"
     return g / "images", g / "labels"
 
 
@@ -409,6 +401,8 @@ def train_inputs(parts=None, k=4):
     out = []
     for part in (parts or gt_eval_parts()):
         part = _safe_name(part)
+        if not part:
+            continue
         _imgs, lbls = _train_dirs(part)
         names = sorted(f.stem for f in lbls.glob("*.txt")) if lbls.exists() else []
         if not names:
@@ -649,9 +643,9 @@ def gt_counts(run=None):
     if not runs:
         return {"saved": {}, "drafts": {}, "pending": {}}
     run = _safe_name(run) if run else runs[0]
-    f = SCAN_ROOT / run / "collect.json"
-    if not f.exists():
+    if run not in runs:                # runs = collect.json 이 있는 실행 전부
         return {"error": "없는 실행입니다: " + str(run)}
+    f = SCAN_ROOT / run / "collect.json"
     try:
         parts = list(json.loads(f.read_text(encoding="utf-8")).get("cands") or {})
     except (ValueError, OSError) as e:
@@ -897,16 +891,8 @@ def start_propagate(part, stem, idx, box, span=5):
     if not sa.CKPT.exists():
         # 스레드를 띄우고 나서 실패하면 사람이 폴링을 기다려야 한다. 아는 실패는 즉시 알린다
         return {"error": f"SAM2 를 쓸 수 없습니다: 체크포인트 없음({sa.CKPT})"}
-    with sa._LOCK:
-        if sa._BUSY["on"]:
-            return {"error": "이미 실행 중입니다."}
-        sa._BUSY["on"] = True
-    jid = uuid.uuid4().hex[:8]
-    sa.JOBS[jid] = {"stage": "propagate", "running": True, "error": None, "done": 0,
-                    "total": span * 2, "note": "준비 중", "part": part}
-    threading.Thread(target=_run_propagate, args=(jid, stem, idx, list(box), span),
-                     daemon=True).start()
-    return {"job": jid}
+    return sa.start_job(_run_propagate, stem, idx, list(box), span, stage="propagate",
+                        done=0, total=span * 2, note="준비 중", part=part)
 
 
 # ==================== AP 계산(자체 구현) ====================
@@ -1311,16 +1297,8 @@ def start_eval(parts=None, iou=0.5, report_conf=REPORT_CONF, weights=None):
         return {"error": "iou / report_conf 가 숫자가 아닙니다."}
     if not 0 < iou < 1 or not 0 < report_conf < 1:
         return {"error": "iou · report_conf 는 0 과 1 사이여야 합니다."}
-    with sa._LOCK:
-        if sa._BUSY["on"]:
-            return {"error": "이미 실행 중입니다."}
-        sa._BUSY["on"] = True
-    jid = uuid.uuid4().hex[:8]
-    sa.JOBS[jid] = {"stage": "eval", "running": True, "error": None,
-                    "done": 0, "total": 0, "note": "준비 중", "log": []}
-    threading.Thread(target=_run_eval, args=(jid, parts, iou, report_conf, weights),
-                     daemon=True).start()
-    return {"job": jid}
+    return sa.start_job(_run_eval, parts, iou, report_conf, weights, stage="eval",
+                        done=0, total=0, note="준비 중", log=[])
 
 
 # ==================== 2.10 채점 결과 재조회 ====================
@@ -1446,6 +1424,8 @@ def gt_inputs(parts=None):
     out = []
     for part in (parts or gt_eval_parts()):
         part = _safe_name(part)
+        if not part:
+            continue
         imgs, lbls = _gt_dirs(part)
         items = []
         if lbls.exists():
@@ -1672,15 +1652,11 @@ def _run_collect(job_id, step):
 
 
 def start_collect(step=15):
-    with sa._LOCK:
-        if sa._BUSY["on"]:
-            return {"error": "이미 실행 중입니다. 끝난 뒤 다시 시도하세요."}
-        sa._BUSY["on"] = True
-    jid = uuid.uuid4().hex[:8]
-    sa.JOBS[jid] = {"stage": "start", "running": True, "error": None}
-    sa._ACTIVE.update(job=jid, kind="gt_collect", session="gt")
-    threading.Thread(target=_run_collect, args=(jid, int(step)), daemon=True).start()
-    return {"job": jid}
+    try:
+        step = int(step)
+    except (TypeError, ValueError):
+        return {"error": "step 이 숫자가 아닙니다."}
+    return sa.start_job(_run_collect, step, active={"kind": "gt_collect", "session": "gt"})
 
 
 def _collect_runs():
@@ -1696,9 +1672,9 @@ def collect_result(run=None):
     if not runs:
         return {"error": "수집 기록이 없습니다. 먼저 수집을 실행하세요.", "runs": []}
     run = _safe_name(run) if run else runs[0]
+    if run not in runs:                # runs = collect.json 이 있는 실행 전부
+        return {"error": "없는 실행입니다: " + str(run), "runs": runs}
     f = SCAN_ROOT / run / "collect.json"
-    if not f.exists():
-        return {"error": "없는 실행입니다: " + run, "runs": runs}
     d = json.loads(f.read_text(encoding="utf-8"))
     d["runs"] = runs
     saved = {}
@@ -1773,7 +1749,7 @@ def _load_select(run):
 def set_select(run, part, keys):
     """한 부품의 선택 목록을 통째로 덮어쓴다(화면이 항상 전체를 보내온다)."""
     run = _safe_name(run)
-    if not (SCAN_ROOT / run).is_dir():
+    if not run or not (SCAN_ROOT / run).is_dir():
         return {"error": "없는 실행입니다: " + str(run)}
     if part not in _known_parts():
         return {"error": "모르는 부품입니다: " + str(part)}
@@ -1802,9 +1778,9 @@ def tap_box(stem, idx, points):
     points: [[rx, ry, label]] 0~1 비율. label 1=포함점, 0=제외점.
     """
     stem = _safe_name(stem)
-    fp = FRAMES_ROOT / stem / ("%05d.jpg" % int(idx))
-    if not fp.exists():
-        return {"error": "프레임이 없습니다: " + stem + " #" + str(idx)}
+    fp = stem and FRAMES_ROOT / stem / ("%05d.jpg" % int(idx))
+    if not fp or not fp.exists():
+        return {"error": "프레임이 없습니다: " + str(stem) + " #" + str(idx)}
     if not points:
         return {"error": "점이 없습니다."}
     im = _rd(fp)
@@ -1886,6 +1862,7 @@ def _selfcheck():
     assert _norm_box((0, 0, 100, 50), 200, 100) == [0.25, 0.25, 0.5, 0.5]
     assert _split_name("20260715_144424_00060") == ("20260715_144424", 60)
     assert _safe_name("../etc") is None and _safe_name("a/b") is None
+    assert _safe_name("D:x") is None and _safe_name(".") is None
     assert _safe_name(" seal_support ") == "seal_support"
     print("gt_eval 자체 검사 통과")
 
