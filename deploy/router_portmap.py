@@ -70,11 +70,6 @@ def service(root):
     raise SystemExit("WANIPConnection 서비스를 찾지 못했다")
 
 
-ROOT = discover()
-ST, URL = service(ROOT)
-ME = my_ip()
-
-
 def soap(action, body=""):
     env = ('<?xml version="1.0"?>'
            '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
@@ -120,6 +115,11 @@ def wan_ip():
 
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "show"
+    if mode not in ("add", "show", "del"):
+        sys.exit("사용법: python3 deploy/router_portmap.py [add|show|del]")
+    ROOT = discover()
+    ST, URL = service(ROOT)
+    ME = my_ip()
     print("공유기 %s · 외부IP %s · 이 장비 %s" % (ROOT.split("/")[2], wan_ip(), ME))
     for p in PORTS:
         try:

@@ -32,7 +32,7 @@ import config   # noqa: E402
 ROOT = config.BASE_DIR
 SRC_SERVER = ROOT / "backend" / "yolo_server" / "server.py"
 SRC_REQ = ROOT / "backend" / "yolo_server" / "requirements.txt"
-CODES = config.DATA_DIR / "bell412" / "parts" / "part_codes.json"
+CODES = config.PARTS_ROOT / "parts" / "part_codes.json"
 OUT_ROOT = ROOT / "dist"
 
 DOC = """# 부품 인식 서버 (XR 연동용)
@@ -70,10 +70,9 @@ SERVE_MODEL_FILE=model.onnx ./venv/bin/python -m uvicorn server:app --host 0.0.0
 {{
   "timestamp": "2026-08-19T10:23:44.773987",
   "camera_id": "TAB-01",
-  "model_id": "{model_id}",
   "detection_count": 1,
   "detections": [
-    {{"detection_class": "medicine", "detection_code": 1, "part_code": 36,
+    {{"detection_class": "medicine", "detection_code": 1,
       "confidence": 0.819, "bbox": {{"x": 97.0, "y": 607.5, "w": 365.3, "h": 529.0}}}}
   ]
 }}
@@ -83,26 +82,24 @@ SERVE_MODEL_FILE=model.onnx ./venv/bin/python -m uvicorn server:app --host 0.0.0
 |------|----|------|
 | `detection_class` | **부품 이름. 판별은 이 값으로 한다** | 가중치 안에 저장돼 있어 모델이 바뀌어도 그대로 |
 | `detection_code` | 이 모델 안에서의 클래스 인덱스 | **재학습하면 값이 바뀐다.** 판별에 쓰지 말 것 |
-| `part_code` | 전역 부품 번호(참고용) | 인식 이력을 DB 에 저장할 때만 의미가 있다. 매핑 파일이 없으면 null |
-| `model_id` | 모델 버전 | 값이 바뀌면 모델이 교체된 것이다 |
 | `confidence` | 신뢰도 | 0.7 미만은 응답에 포함하지 않음(서버 기본값) |
 | `bbox` | 픽셀 좌표(좌상단 x,y + w,h) | 입력 이미지 원본 해상도 기준 |
 
 부품 판별은 `detection_class`(이름) 하나로 끝난다. 번호를 쓰고 싶으면 `GET /health` 의
-`classes` 표(인덱스->이름)를 받아두고, 응답의 `model_id` 가 바뀔 때 다시 받으면 된다.
+`classes` 표(인덱스->이름)를 받아두고, 모델을 바꿀 때 다시 받으면 된다.
 
-`GET /health` — 모델·클래스·코드표 확인. 기동 직후 이 응답으로 매핑을 검증하면 된다.
+`GET /health` — 모델·클래스 확인. 기동 직후 이 응답으로 매핑을 검증하면 된다.
 
 ```json
-{{"ok": true, "model": "model.pt", "model_id": "{model_id}",
-  "classes": {classes_json}, "part_codes": {codes_json}}}
+{{"ok": true, "model": "model.pt",
+  "classes": {classes_json}}}
 ```
 
 `POST /reload` — 모델 파일을 덮어쓴 뒤 호출하면 재시작 없이 새 모델을 읽는다.
 
 ## 부품 번호표 (part_code)
 
-전체 표는 `part_codes.json` 에 있다. 이 모델이 아는 부품은 아래 뿐이다.
+전체 표는 `part_codes.json` 에 있다(참고용. API 응답에는 나오지 않는다). 이 모델이 아는 부품은 아래 뿐이다.
 
 {code_table}
 
@@ -140,8 +137,7 @@ SERVE_MODEL_FILE=model.engine ./venv/bin/python -m uvicorn server:app --host 0.0
   (`ort.get_available_providers()` 에 CUDA·TensorRT 가 보이지만, CUDA EP 는 위 오류로 막힌다)
 - 입력은 640x640 기준으로 학습·변환했다. 다른 크기로 바꾸면 정확도가 달라진다.
 - 동시 요청은 서버 내부에서 직렬화한다(3fps 순차 전송 조건에서는 병목이 아니다).
-- `/reload` 로 모델을 바꿔도 진행 중 요청과 섞이지 않는다. 모델 교체는 추론 락 안에서 하고,
-  `model_id`·부품코드는 로드 시점 스냅샷을 쓴다.
+- `/reload` 로 모델을 바꿔도 진행 중 요청과 섞이지 않는다. 모델 교체는 추론 락 안에서 한다.
 
 ## 모델을 새로 받았을 때
 
@@ -172,7 +168,6 @@ def main():
     meta = served_meta()
     model_id = meta.get("model_id", "unknown")
     classes = meta.get("classes", [])
-    codes = {}
 
     out = OUT_ROOT / f"yolo_server_{model_id}"
     if out.exists():
@@ -197,7 +192,6 @@ def main():
         applied=meta.get("applied", "-"),
         pt_mb=round((out / "model.pt").stat().st_size / 1048576, 1), onnx_mb=onnx_mb or "없음",
         classes_json=json.dumps({str(i): c for i, c in enumerate(classes)}, ensure_ascii=False),
-        codes_json=json.dumps(codes, ensure_ascii=False),
         code_table="| 부품 | part_code |\n|------|-----------|\n" + rows,
         now=datetime.now().strftime("%Y-%m-%d %H:%M")), encoding="utf-8")
 
