@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
-"""라벨 저장소 · 참조샷(shots.json) · 라벨 생성 · 영상 삭제."""
+"""프레임 자르기 · 라벨 저장소 · 참조샷(shots.json) · 라벨 생성 · 영상 삭제."""
 import json
+import os
 import sys
 import threading
 import types
@@ -8,6 +9,8 @@ import unittest
 from unittest import mock
 
 import _env
+import autolabel
+import numpy as np
 import sam2_autolabel as sa
 import torch
 from db import migrate_from_files as m
@@ -20,6 +23,71 @@ def key(part, stem="v1"):
 
 def shots_file(part):
     return _env.config.AUTOLABELS / part / "shots.json"
+
+
+class Frames(unittest.TestCase):
+    def setUp(self):
+        _env.reset()
+        _env.make_part("gear", frames=0)                 # 영상은 있고 프레임 폴더는 비어 있다
+        self.vp = autolabel.resolve_video(key("gear"))
+        self.dest = autolabel.cache_dir_of(self.vp)
+
+    def cut(self, at=None, hook=None):
+        """5프레임짜리 영상 대역을 자른다. at 번째 프레임을 읽기 직전에 hook 을 부른다."""
+        class Cap:
+            i = -1
+
+            def get(self, _prop):
+                return 5
+
+            def read(self):
+                self.i += 1
+                if self.i == at:
+                    hook()
+                return self.i < 5, np.full((8, 8, 3), self.i, np.uint8)
+
+            def release(self):
+                pass
+
+        with mock.patch.object(autolabel.cv2, "VideoCapture", lambda _path: Cap()):
+            return autolabel._extract(self.vp, self.dest)
+
+    def left(self):
+        return sorted(p.name for p in self.dest.parent.iterdir())
+
+    def test_interrupted_cut_is_not_taken_as_complete(self):
+        def die():
+            self.assertFalse(autolabel._source_info(self.vp)["ready"])    # 자르는 동안에도 준비된 것으로 보이지 않는다
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.cut(3, die)
+        self.assertFalse(autolabel._source_info(self.vp)["ready"])
+        self.assertEqual([f"{i:05d}.jpg" for i in range(5)], [p.name for p in self.cut()])
+        self.assertEqual(["v1"], self.left())
+
+    def test_failed_write_is_not_taken_as_complete(self):
+        real = autolabel.cv2.imwrite
+        with mock.patch.object(autolabel.cv2, "imwrite", lambda p, im: "00003" not in p and real(p, im)), \
+                self.assertRaises(OSError):              # 디스크가 차면 imwrite 는 예외 없이 False 를 준다
+            self.cut()
+        self.assertFalse(autolabel._source_info(self.vp)["ready"])
+
+    def test_frames_of_a_replaced_or_deleted_video_are_dropped(self):
+        def replace():                                   # 지우고 바로 다시 올리면 같은 번호를 받는다
+            self.vp.write_bytes(b"another video")
+            os.utime(self.vp, (1, 1))
+
+        for change in (replace, self.vp.unlink):
+            self.assertEqual([], self.cut(3, change))
+            self.assertEqual([], autolabel._cached_frames(self.dest))
+        self.assertNotIn("v1.part", self.left())
+
+    def test_delete_video_takes_the_unfinished_cut_with_it(self):
+        with self.assertRaises(KeyboardInterrupt):
+            self.cut(3, mock.Mock(side_effect=KeyboardInterrupt))
+        self.assertTrue(sa.delete_video(key("gear"))["ok"])
+        self.assertEqual([], self.left())
 
 
 class DeleteVideo(unittest.TestCase):

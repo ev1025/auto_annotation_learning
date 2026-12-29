@@ -4,6 +4,7 @@
 data/ 아래 영상을 찾아 프레임으로 잘라 두고, 그 프레임을 라벨 생성 · 학습 · 화면이 함께 쓴다.
 라벨 생성과 학습은 sam2_autolabel.py 가 한다. 여기서는 GPU 를 쓰지 않는다.
 """
+import shutil
 import sys
 import threading
 import time
@@ -148,14 +149,21 @@ def _estimate_count(vp):
 def _extract(vp, dest, on_progress=None):
     """영상 -> 서브샘플 프레임 컷(부품별 캐시 dest 로). 이미 있으면 그대로 반환.
 
+    dest 에 프레임이 한 장이라도 있으면 다 자른 것으로 본다. 그래서 <dest>.part 에 자르고, 다 자른 뒤에 이름을 바꾼다.
     on_progress(뽑은수, 목표수): 등록 화면이 % 를 보여줄 수 있게 중간 보고(선택).
     """
+    def stamp():
+        return vp.stat().st_mtime_ns if vp.exists() else None
+
     if _cached_frames(dest):
         return _cached_frames(dest)
     with _CUT_LOCK:
         if _cached_frames(dest):          # 락 안에서 재확인(중복 컷 방지)
             return _cached_frames(dest)
-        dest.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(dest.name + ".part")
+        shutil.rmtree(tmp, ignore_errors=True)        # 자르다 끊겼으면 남아 있다
+        tmp.mkdir(parents=True)
+        made = stamp()
         cap = cv2.VideoCapture(str(vp))
         total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
         stride = max(1, total // TARGET_FRAMES) if total else 1
@@ -168,12 +176,19 @@ def _extract(vp, dest, on_progress=None):
             if not ok:
                 break
             if i % stride == 0:
-                cv2.imwrite(str(dest / f"{out:05d}.jpg"), fr)
+                if not cv2.imwrite(str(tmp / f"{out:05d}.jpg"), fr):
+                    raise OSError(f"프레임을 저장하지 못했습니다: {tmp.name}/{out:05d}.jpg")
                 out += 1
                 if on_progress and out % 10 == 0:
                     on_progress(out, goal)
             i += 1
         cap.release()
+        # 자르는 사이에 영상을 지웠거나, 지우고 같은 번호로 다시 올렸으면 옛 영상의 프레임이다
+        if out and stamp() == made:
+            shutil.rmtree(dest, ignore_errors=True)   # 빈 폴더가 있으면 윈도우에서 이름을 못 바꾼다
+            tmp.rename(dest)
+        else:
+            shutil.rmtree(tmp, ignore_errors=True)
         if on_progress:
             on_progress(out, goal or out)
     return _cached_frames(dest)

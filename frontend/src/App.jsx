@@ -1599,9 +1599,9 @@ async function uploadVideos(pid, files, onProgress = () => {}, onFile = () => {}
     let done = null
     for (let k = 0; k < 900; k++) {                       // 최대 15분(긴 영상 대비)
       const s = await fetch(`/api/parts/job?job=${v.job}`).then(x => x.json()).catch(() => null)
-      if (!s || s.error) break
+      if (!s) break
       onFile(f.name, { stage: s.stage, count: s.count || 0, total: s.total || 0 })
-      if (!s.running) { done = s; break }
+      if (s.error || !s.running) { done = s; break }     // 실패도 결과다. 빼면 '추출 진행 중' 으로 보인다
       await new Promise(res => setTimeout(res, 700))
     }
     onFile(f.name, { stage: 'done', count: done?.count || 0, total: done?.count || 0 })

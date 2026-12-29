@@ -2049,6 +2049,7 @@ def delete_video(src):
     if d.exists():
         removed_cache += len(list(d.glob("*.jpg")))
         shutil.rmtree(d, ignore_errors=True)
+    shutil.rmtree(d.with_name(d.name + ".part"), ignore_errors=True)   # 자르다 만 것(autolabel._extract)
 
     # 3) 오토라벨 산출(이 영상분 <stem>_*)만 삭제 — 라벨·boxs. 다른 영상 라벨은 보존
     store = _store_for_part(part)
