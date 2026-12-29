@@ -56,21 +56,26 @@ def _db():
 
 
 def _db_sync_part(video_or_part):
-    """라벨 생성 직후 그 부품을 DB 에 동기화. video 경로/키를 주면 부품명을 뽑아낸다."""
+    """라벨 생성 직후 그 부품을 DB 에 동기화. 영상 키(부품경로 · <부품>/<stem> · stem)나 부품 폴더명을 받는다."""
     m = _db()
     if not m:
         return
-    part = None
     try:
         vp = autolabel.resolve_video(video_or_part)
-        part = autolabel.part_root_of(vp).name if vp else str(video_or_part).split("/")[-2:-1][0]
-    except Exception:   # noqa: BLE001
-        part = None
-    if part:
-        st = m.sync_part(part)
-        if st:
-            print(f"[DB] {part} 동기화: 프레임 {st['frames']}(신규 {st['frames_new']}) "
-                  f"주석 {st['ann']}(참조샷 {st['ann_ref']})", flush=True)
+    except OSError as e:
+        print(f"[DB] {video_or_part} 동기화 건너뜀: {type(e).__name__}: {e}", flush=True)
+        return
+    if vp:
+        part = autolabel.part_root_of(vp).name
+    else:   # 영상이 이미 지워졌으면 글자에서 뽑는다: …/<부품>/videos/<stem> · <부품>/<stem> · <부품>
+        *dirs, last = [x for x in str(video_or_part or "").split("/") if x != "videos"]
+        part = dirs[-1] if dirs else last
+    st = m.sync_part(part) if part else None
+    if st:
+        print(f"[DB] {part} 동기화: 프레임 {st['frames']}(신규 {st['frames_new']}) "
+              f"주석 {st['ann']}(참조샷 {st['ann_ref']})", flush=True)
+    else:
+        print(f"[DB] {video_or_part} 동기화 안 됨", flush=True)
 
 
 def _db_sync_runs():
@@ -388,7 +393,6 @@ if not logger.handlers:
 # 오토라벨 산출(학습라벨+확인 이미지)을 학습 결과(results/<시각>/)와 분리해 부품별로 영속 보관한다.
 #   results/autolabels/<부품>/{images/<영상>,labels,boxs}  (labels·boxs 파일명=<영상>_<프레임>)
 # 프론트는 여전히 '세션' 개념으로 동작하므로, 이 영속 저장소 전체를 단일 세션(PERSIST)처럼 합성해 노출한다.
-DATA_BELL = config.DATA_DIR / "bell412"
 PERSIST = "autolabel"          # 프론트에 노출하는 단일 영속 세션 이름
 
 def _video_stem(name):
@@ -402,19 +406,22 @@ def _part_root_for_video(video):
     vp = autolabel.resolve_video(video)
     if vp is not None:
         return autolabel.part_root_of(vp)
-    return DATA_BELL / "_unmapped"
+    return config.PARTS_ROOT / "_unmapped"
 
 def _autolabel_store(video):
     """영상(부품경로 키/stem) → 그 부품 영속 오토라벨 저장소 dict.
     results/autolabels/<부품>/{images/<stem>/, labels, boxs} (영속 = '라벨됨' 유지).
     images 는 프레임 저장소(전 프레임, autolabel.cache_dir_of 와 동일 트리)를 겸한다 = _frame_cache 폐지."""
-    base = autolabel.AUTOLABELS / _part_root_for_video(video).name
-    return {"root": base, "images": base / "images", "labels": base / "labels", "boxs": base / "boxs"}
+    return _store_for_part(_part_root_for_video(video).name)
 
 def _store_for_part(part):
     """부품 폴더명 → 그 부품 영속 저장소 dict. (검수 썸네일/삭제에서 part 를 알 때 유니크)."""
     base = autolabel.AUTOLABELS / part
     return {"root": base, "images": base / "images", "labels": base / "labels", "boxs": base / "boxs"}
+
+def _is_name(name):
+    """경로 한 칸짜리 이름인가. 경로에 그대로 붙여 읽고 지우므로 다른 폴더나 드라이브를 가리키면 안 된다."""
+    return bool(name) and name != ".." and Path(name).name == name
 
 def _store_for_frame(name):
     """프레임 파일명(<영상>_<프레임>.jpg) → 그 부품 저장소."""
@@ -451,38 +458,56 @@ def parts_sessions():
              "trained": trained, "updated": ""}]
 
 def _clear_video(store, video):
-    """재탭 반영: 그 영상(stem)의 기존 라벨·boxs 만 제거. 프레임 이미지(images/<stem> 캐시)는 재사용하므로 보존."""
+    """그 영상(stem)의 라벨·boxs 만 지우고 지운 수를 반환. 프레임 이미지(images/<stem> 캐시)는 재사용하므로 보존."""
+    n = 0
     for g in (store["labels"].glob(f"{video}_*.txt"),
               store["boxs"].glob(f"{video}_*.jpg")):
         for f in list(g):
-            f.unlink()
+            f.unlink(missing_ok=True); n += 1
+    return n
 
 # ==================== 참조샷(탭 포인트) 영속 저장/로드 ====================
 # 라벨은 서버(autolabel/labels)에 영속하지만, 참조샷(사람이 찍은 탭 포인트)은 여태 프론트
 # localStorage 에만 있어 이관·타 브라우저에서 안 떴다. → 부품 폴더에 shots.json 으로 durable 보관.
 #   results/autolabels/<부품>/shots.json = {"<영상stem>": {"<프레임>": [[rx,ry,lab], ...]}}
+_SHOTS_LOCK = threading.Lock()     # 탭마다 오는 저장 요청과 라벨 생성 스레드가 같은 파일을 고친다
+
+def _shots_update(store, fn):
+    """shots.json 을 읽어 fn(data) 로 고친 뒤 통째로 바꿔 넣고 fn 의 반환값을 돌려준다.
+    읽지 못하면 ValueError. 빈 것으로 보고 덮어쓰면 사람이 찍은 점이 부품째 사라진다."""
+    fp = store["root"] / "shots.json"
+    with _SHOTS_LOCK:
+        data = {}
+        if fp.exists():
+            try:
+                data = json.loads(fp.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as e:
+                raise ValueError("shots.json 을 읽을 수 없습니다") from e
+            if not isinstance(data, dict):
+                raise ValueError("shots.json 을 읽을 수 없습니다")
+        out = fn(data)
+        tmp = fp.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(fp)                       # 읽는 쪽이 반쪽 파일을 보지 않게
+    return out
+
 def _save_shots(video, shots):
     """이 영상의 참조샷(탭 포인트)을 그 부품 shots.json 에 병합 저장.
     shots=[[frame,[[rx,ry,lab],...]],...] (전파에 쓴 그 값). 그 영상(stem) 키만 새로 쓰고
-    부품 안 다른 영상 키는 보존한다."""
+    부품 안 다른 영상 키는 보존한다. 저장에 실패해도 이미 만든 라벨은 살리려고 로그만 남긴다."""
     vp = autolabel.resolve_video(video)
     if not vp:
         return
     stem = vp.stem
     store = _autolabel_store(video)
     store["root"].mkdir(parents=True, exist_ok=True)
-    fp = store["root"] / "shots.json"
-    data = {}
-    if fp.exists():
-        try:
-            data = json.loads(fp.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
     frames = {}
     for fi, pts in (shots or []):
         frames[str(int(fi))] = [[float(rx), float(ry), int(lab)] for rx, ry, lab in pts]
-    data[stem] = frames
-    fp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        _shots_update(store, lambda data: data.update({stem: frames}))
+    except (OSError, ValueError):
+        logger.exception("참조샷 저장 실패(라벨은 그대로 둔다)")
 
 def save_shot(video, frame, points):
     """참조샷 한 프레임의 탭을 즉시 shots.json 에 저장.
@@ -513,27 +538,26 @@ def save_shot(video, frame, points):
         pts.append([rx, ry, 1 if lab else 0])
     store = _autolabel_store(video)
     store["root"].mkdir(parents=True, exist_ok=True)
-    fp = store["root"] / "shots.json"
-    data = {}
-    if fp.exists():
-        try:
-            data = json.loads(fp.read_text(encoding="utf-8"))
-        except (ValueError, OSError):
-            data = {}
-    frames = dict(data.get(vp.stem) or {})
-    if pts:
-        frames[fi] = pts
-    else:
-        frames.pop(fi, None)
-    data[vp.stem] = frames
+
+    def _put(data):
+        frames = dict(data.get(vp.stem) or {})
+        if pts:
+            frames[fi] = pts
+        else:
+            frames.pop(fi, None)
+        data[vp.stem] = frames
+        return len(frames)
+
     try:
-        fp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        n_frames = _shots_update(store, _put)
+    except ValueError as e:
+        return {"error": str(e)}
     except OSError as e:
         return {"error": f"저장 실패: {e}"}
     # 화면은 참조샷을 DB(load_shots)에서 되살린다. 파일만 쓰면 새로고침 때 안 보인다.
     _db_sync_part(video)
     return {"ok": True, "video": vp.stem, "frame": int(fi), "points": len(pts),
-            "frames": len(frames)}
+            "frames": n_frames}
 
 
 def delete_shot(video, frame):
@@ -542,27 +566,29 @@ def delete_shot(video, frame):
     vp = autolabel.resolve_video(video)
     if not vp:
         return {"error": f"영상을 찾지 못함: {video}"}
-    fp = _autolabel_store(video)["root"] / "shots.json"
-    if not fp.exists():
+    store = _store_for_part(autolabel.part_root_of(vp).name)
+    if not (store["root"] / "shots.json").exists():
         return {"ok": True, "removed": False}
+    fi = str(int(frame))
+
+    def _drop(data):
+        frames = data.get(vp.stem) or {}
+        removed = frames.pop(fi, None) is not None
+        if frames:
+            data[vp.stem] = frames
+        else:
+            data.pop(vp.stem, None)      # 남은 참조샷이 없으면 그 영상 키도 지운다
+        return removed, bool(frames)
+
     try:
-        data = json.loads(fp.read_text(encoding="utf-8"))
-    except Exception:
-        return {"error": "shots.json 을 읽을 수 없습니다"}
-    frames = data.get(vp.stem) or {}
-    removed = frames.pop(str(int(frame)), None) is not None
-    removed_labels = 0
-    if frames:
-        data[vp.stem] = frames
-    else:
-        data.pop(vp.stem, None)      # 남은 참조샷이 없으면 그 영상 키도 지운다
-        # 참조샷이 하나도 없으면 그 라벨은 근거가 없어진다 -> 이 영상 라벨·박스 미리보기 삭제.
-        # (라벨은 참조샷 여러 개가 합쳐진 전파 결과라 참조샷 1개분만 골라 지울 수는 없다)
-        store = _store_for_part(autolabel.part_root_of(vp).name)
-        for g in (store["labels"].glob(f"{vp.stem}_*.txt"), store["boxs"].glob(f"{vp.stem}_*.jpg")):
-            for f in list(g):
-                f.unlink(missing_ok=True); removed_labels += 1
-    fp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        removed, left = _shots_update(store, _drop)
+    except ValueError as e:
+        return {"error": str(e)}
+    except OSError as e:
+        return {"error": f"저장 실패: {e}"}
+    # 참조샷이 하나도 없으면 그 라벨은 근거가 없어진다 -> 이 영상 라벨·박스 미리보기 삭제.
+    # (라벨은 참조샷 여러 개가 합쳐진 전파 결과라 참조샷 1개분만 골라 지울 수는 없다)
+    removed_labels = 0 if left else _clear_video(store, vp.stem)
     _db_sync_part(video)             # DB 참조샷·라벨 색인도 맞춘다
     logger.info(f"[delete_shot] {vp.stem} #{frame} removed={removed} labels={removed_labels}")
     return {"ok": True, "removed": removed, "removed_labels": removed_labels}
@@ -584,30 +610,34 @@ def load_shots():
                     out.setdefault(video, {}).update(frames)
     return out
 
+def _label_one(j, video, vp, shots, note, **state):
+    """영상 하나 → SAM2 전파 → 그 부품 영속 저장소에 <stem>_<프레임>로 누적. (라벨수, 전체프레임수) 반환."""
+    store = _store_for_part(autolabel.part_root_of(vp).name)
+    pl, boxs = store["labels"], store["boxs"]
+    for d in (pl, boxs, store["images"]):
+        d.mkdir(parents=True, exist_ok=True)
+    j.update(stage="propagate", note=note, prog_done=0, prog_total=0, prog_step="propagate", **state)
+
+    def _prog(step, done, total):   # 화면에 tqdm 처럼 개수를 보여준다
+        j.update(prog_step=step, prog_done=done, prog_total=total)
+
+    _clear_video(store, vp.stem)               # 재탭이면 이 영상분(stem_*)만 새로(라벨·boxs)
+    n, tot = _propagate_into(video, shots, pl, boxs, progress=_prog)
+    _save_shots(video, shots)                  # 참조샷(탭 포인트) 영속 저장 → 재접속·타 브라우저 복원
+    _db_sync_part(video)                       # 파일에 쓴 직후 DB 색인 최신화(조회가 DB 라서 필수)
+    return n, tot
+
 def _run_parts_label(job_id, session, video, shots):
-    """부품 영상 하나 → SAM2 전파 → 그 부품 영속 저장소(results/autolabels/<부품>)에 <stem>_<프레임>로 누적.
-    video = 부품경로 키 또는 stem. 저장소는 부품경로 기반으로 유니크 해석, 파일명 접두어·반환 식별자는 stem."""
+    """부품 영상 하나의 라벨 생성. video = 부품경로 키 또는 stem, 반환 식별자는 stem."""
     j = JOBS[job_id]
     try:
         vp = autolabel.resolve_video(video)
         if not vp:
             raise RuntimeError(f"영상을 찾지 못함: {video}")
-        stem = vp.stem
-        store = _autolabel_store(video)
-        pl, boxs = store["labels"], store["boxs"]
-        for d in (pl, boxs, store["images"]):
-            d.mkdir(parents=True, exist_ok=True)
-        j.update(stage="propagate", note=f"{stem} 라벨 생성 중", prog_done=0, prog_total=0, prog_step="propagate")
-
-        def _prog(step, done, total):   # 화면에 tqdm 처럼 개수를 보여준다
-            j.update(prog_step=step, prog_done=done, prog_total=total)
-
-        _clear_video(store, stem)                  # 재탭이면 이 영상분(stem_*)만 새로(라벨·boxs)
-        n, tot = _propagate_into(video, shots, pl, boxs, progress=_prog)
-        _save_shots(video, shots)                  # 참조샷(탭 포인트) 영속 저장 → 재접속·타 브라우저 복원
-        _db_sync_part(video)                       # 파일에 쓴 직후 DB 색인 최신화(조회가 DB 라서 필수)
-        taps = [_b64(_rd(p), w=520) for p in sorted(boxs.glob(f"{stem}_*.jpg"))][:6]
-        j.update(stage="done", running=False, video=stem, labels=n, frames=tot,
+        n, tot = _label_one(j, video, vp, shots, f"{vp.stem} 라벨 생성 중")
+        boxs = _store_for_part(autolabel.part_root_of(vp).name)["boxs"]
+        taps = [_b64(_rd(p), w=520) for p in sorted(boxs.glob(f"{vp.stem}_*.jpg"))][:6]
+        j.update(stage="done", running=False, video=vp.stem, labels=n, frames=tot,
                  session=PERSIST, taps=taps)
     except Exception as e:
         logger.exception("백그라운드 작업 오류")
@@ -617,18 +647,11 @@ def _run_parts_label(job_id, session, video, shots):
         gc.collect(); torch.cuda.empty_cache()
 
 def start_parts_label(session, video, shots):
-    with _LOCK:
-        if _BUSY["on"]:
-            return {"error": "이미 실행 중입니다. 끝난 뒤 다시 시도하세요."}
-        if not video or not shots:
-            return {"error": "이 부품에 점(참조샷)이 없습니다."}
-        _BUSY["on"] = True
-    jid = uuid.uuid4().hex[:8]
-    _vp = autolabel.resolve_video(video)
-    JOBS[jid] = {"stage": "start", "running": True, "error": None, "session": PERSIST,
-                 "video": _vp.stem if _vp else video}
-    threading.Thread(target=_run_parts_label, args=(jid, PERSIST, video, shots), daemon=True).start()
-    return {"job": jid, "session": PERSIST}
+    if not video or not shots:
+        return {"error": "이 부품에 점(참조샷)이 없습니다."}
+    vp = autolabel.resolve_video(video)
+    r = start_job(_run_parts_label, PERSIST, video, shots, session=PERSIST, video=vp.stem if vp else video)
+    return r if "error" in r else {**r, "session": PERSIST}
 
 def _run_parts_label_batch(job_id, session, items):
     """탭한 부품 여러 개를 한 번에: 각 영상 SAM2 전파 → 각 부품 영속 저장소 누적. items=[{video,shots},...]."""
@@ -643,22 +666,8 @@ def _run_parts_label_batch(job_id, session, items):
             vp = autolabel.resolve_video(video)
             if not vp:
                 continue
-            stem = vp.stem
-            store = _autolabel_store(video)
-            pl, boxs = store["labels"], store["boxs"]
-            for d in (pl, boxs, store["images"]):
-                d.mkdir(parents=True, exist_ok=True)
-            j.update(stage="propagate", note=f"{k}/{total} · {stem}", done=k - 1, total=total,
-                     prog_step="propagate", prog_done=0, prog_total=0)
-
-            def _prog(step, done, tot_, _stem=stem, _k=k):
-                j.update(prog_step=step, prog_done=done, prog_total=tot_, note=f"{_k}/{total} · {_stem}")
-
-            _clear_video(store, stem)
-            n, tot = _propagate_into(video, shots, pl, boxs, progress=_prog)
-            _save_shots(video, shots)              # 참조샷 영속 저장(부품별 shots.json)
-            _db_sync_part(video)                   # 부품마다 DB 색인 최신화
-            results.append({"video": stem, "labels": n, "frames": tot})
+            n, tot = _label_one(j, video, vp, shots, f"{k}/{total} · {vp.stem}", done=k - 1, total=total)
+            results.append({"video": vp.stem, "labels": n, "frames": tot})
         j.update(stage="done", running=False, session=PERSIST, done=total, total=total, results=results)
     except Exception as e:
         logger.exception("백그라운드 작업 오류")
@@ -668,17 +677,11 @@ def _run_parts_label_batch(job_id, session, items):
         gc.collect(); torch.cuda.empty_cache()
 
 def start_parts_label_batch(session, items):
-    with _LOCK:
-        if _BUSY["on"]:
-            return {"error": "이미 실행 중입니다. 끝난 뒤 다시 시도하세요."}
-        items = [it for it in (items or []) if it.get("video") and it.get("shots")]
-        if not items:
-            return {"error": "탭한 부품이 없습니다."}
-        _BUSY["on"] = True
-    jid = uuid.uuid4().hex[:8]
-    JOBS[jid] = {"stage": "start", "running": True, "error": None, "session": PERSIST}
-    threading.Thread(target=_run_parts_label_batch, args=(jid, PERSIST, items), daemon=True).start()
-    return {"job": jid, "session": PERSIST}
+    items = [it for it in (items or []) if it.get("video") and it.get("shots")]
+    if not items:
+        return {"error": "탭한 부품이 없습니다."}
+    r = start_job(_run_parts_label_batch, PERSIST, items, session=PERSIST)
+    return r if "error" in r else {**r, "session": PERSIST}
 
 OCCL_P = 0.5              # 합성 객체 중 절반은 판넬로 부분 가림(7/30 레시피)
 OCCL_FRAC = (0.35, 0.8)   # 가림 판넬 폭 = 부품 박스 폭의 35~80%
@@ -1964,7 +1967,7 @@ def labeled_parts():
 
 def list_part_frames(part, limit=400):
     """특정 부품(폴더=클래스)의 생성된 학습(라벨) 프레임 수집(검수용). part = 폴더명."""
-    if not part:
+    if not _is_name(part):
         return {"part": part, "count": 0, "frames": []}
     lbl_dir = autolabel.AUTOLABELS / part / "labels"
     out = []
@@ -1980,9 +1983,9 @@ def train_frame_jpeg(session, name, w=360, part=None):
     ※ 썸네일로 축소한 뒤 박스를 그린다(고해상도에 그린 뒤 축소하면 선이 1px 미만으로 뭉개져 안 보임).
     part 지정 시 그 부품 저장소를 직접 사용(같은 이름 영상 모호성 제거), 없으면 파일명으로 역추적."""
     w = max(64, min(int(w or 360), 4096))   # 음수 w 로 cv2.resize 가 터지는 것 방지(frame_jpeg 와 동일)
-    if not name or "/" in name or ".." in name:
+    if not _is_name(name):
         return None
-    if part and "/" not in part and ".." not in part:
+    if _is_name(part):
         store = _store_for_part(part)
     else:
         store = _store_for_frame(name)              # 파일명 → 그 부품 저장소(폴백)
@@ -2012,9 +2015,9 @@ def train_frame_jpeg(session, name, w=360, part=None):
 
 def delete_train_frame(session, name, part=None):
     """검수에서 잘못된 프레임(이미지+라벨+마스크) 삭제. part 지정 시 그 부품 저장소 직접, 없으면 파일명 역추적."""
-    if not name or "/" in name or ".." in name:
+    if not _is_name(name):
         return {"error": "잘못된 이름"}
-    if part and "/" not in part and ".." not in part:
+    if _is_name(part):
         store = _store_for_part(part)
     else:
         store = _store_for_frame(name)
@@ -2050,24 +2053,18 @@ def delete_video(src):
 
     # 3) 오토라벨 산출(이 영상분 <stem>_*)만 삭제 — 라벨·boxs. 다른 영상 라벨은 보존
     store = _store_for_part(part)
-    removed_labels = 0
-    for g in (store["labels"].glob(f"{stem}_*.txt"), store["boxs"].glob(f"{stem}_*.jpg")):
-        for f in list(g):
-            f.unlink(missing_ok=True); removed_labels += 1
+    removed_labels = _clear_video(store, stem)
 
     # 4) 참조샷(shots.json)에서 이 영상 항목 제거 — 안 지우면 같은 이름으로 재업로드할 때 옛 탭이 되살아난다
-    sj = store["root"] / "shots.json"
-    if sj.exists():
+    if (store["root"] / "shots.json").exists():
         try:
-            data = json.loads(sj.read_text(encoding="utf-8")) or {}
-            if isinstance(data, dict) and stem in data:
-                data.pop(stem)
-                sj.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            _shots_update(store, lambda data: data.pop(stem, None))
         except Exception:
             logger.exception("shots.json 정리 실패(무시)")
 
     autolabel._videos(force=True)   # 영상 목록 캐시 무효화(삭제 즉시 목록/폴더 반영)
-    _db_sync_part(part)             # DB 색인 정리(sync 가 사라진 영상·프레임 행을 prune 한다)
+    # 부품명만 넘기면 이름이 같은 다른 부품의 영상으로 풀릴 수 있어 영상 키로 넘긴다
+    _db_sync_part(f"{part}/{stem}")  # DB 색인 정리(sync 가 사라진 영상·프레임 행을 prune 한다)
     logger.info(f"[delete_video] {part}/{stem} 삭제 (프레임 {removed_cache}장, 라벨 {removed_labels}건 정리)")
     return {"ok": True, "part": part, "stem": stem,
             "removed_cache_frames": removed_cache, "removed_label_files": removed_labels}
