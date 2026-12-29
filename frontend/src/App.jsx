@@ -46,6 +46,26 @@ const partCmp = (mode, nameOf, mtimeOf) => (a, b) => (
     ? nameOf(a).localeCompare(nameOf(b))
     : ((mtimeOf(b) || 0) - (mtimeOf(a) || 0)) || nameOf(a).localeCompare(nameOf(b))
 )
+// 실패해도 던지지 않는 요청. 통신 실패 · JSON 아님 · HTTP 오류를 모두 { error: 문구 } 로 돌려준다.
+// 던지면 부른 쪽의 뒷줄이 안 돌아 '준비 중' 같은 표시가 켜진 채로 남는다.
+const api = async (url, opts) => {
+  try {
+    const r = await fetch(url, opts)
+    const d = await r.json().catch(() => null)
+    if (r.ok && d) return d
+    const detail = Array.isArray(d?.detail) ? d.detail.map(x => x.msg).join(', ') : d?.detail   // 422 는 배열로 온다
+    return { error: d?.error || detail || `요청 실패(HTTP ${r.status})` }
+  } catch { return { error: '요청 실패' } }
+}
+// 라벨 세션 키. 라벨 생성과 학습 화면이 같은 세션을 이어 쓴다.
+const SESSION_KEY = 'parts_session_v1'
+const restoreSession = (apply) => {
+  fetch('/api/sam2/parts_sessions').then(r => r.json()).then(list => {
+    const saved = localStorage.getItem(SESSION_KEY)
+    const found = list.find(s => s.session === saved) || list[0]   // 단일 영속 세션(부품별 저장소 합성) 자동 채택
+    if (found) { apply(found); localStorage.setItem(SESSION_KEY, found.session) }
+  }).catch(() => {})
+}
 // 부품 폴더의 테이크 → {train:[...], test} : test* 있으면 그게 테스트, 없고 2개+면 끝수 최대("2")가 테스트, 단일이면 학습영상으로 테스트
 
 // 부품 라벨링(SAM2): 데이터셋(그룹)→부품(폴더) 순회. 부품마다 학습 테이크 탭 → 입력 마스크 확인 → 라벨 생성 → 다음 부품
@@ -54,7 +74,6 @@ const partCmp = (mode, nameOf, mtimeOf) => (a, b) => (
 function AutoLabelView({ onPrep, active }) {
   const [folders, setFolders] = useState([])        // [{folder,label,videos:[{name,count,ready}]}]
   const [partIdx, setPartIdx] = useState(0)         // 부품(폴더) 인덱스
-  const [takeIdx, setTakeIdx] = useState(0)         // (구) 학습 테이크 인덱스
   const [selVideo, setSelVideo] = useState(null)    // 선택해서 보고 있는 영상(없으면 기본=첫 학습영상)
   const [confirmDelVid, setConfirmDelVid] = useState(null)   // 삭제 확인 중인 영상 이름
   const [alertMsg, setAlertMsg] = useState(null)             // 인앱 알림(네이티브 alert 대체)
@@ -72,14 +91,17 @@ function AutoLabelView({ onPrep, active }) {
   const [maskBusy, setMaskBusy] = useState(false)
   const [servedSet, setServedSet] = useState(new Set())   // 현재 서비스 모델이 보유한 부품(학습됨 판단 기준)
   const [labeledAnywhere, setLabeledAnywhere] = useState(new Set())   // train 라벨이 하나라도 있는 부품(세션 무관) — 라벨 검수 활성 판단
-  useEffect(() => {   // 현재 서비스 모델 클래스 + 라벨 보유 부품 로드
-    fetch('/api/sam2/served').then(r => r.json())
-      .then(d => setServedSet(new Set((d && !d.none && d.classes) || [])))
-      .catch(() => {})
+  const loadLabeled = useCallback(() => {
     fetch('/api/sam2/labeled_parts').then(r => r.json())
       .then(d => setLabeledAnywhere(new Set(d.parts || [])))
       .catch(() => {})
   }, [])
+  useEffect(() => {   // 현재 서비스 모델 클래스 + 라벨 보유 부품 로드
+    fetch('/api/sam2/served').then(r => r.json())
+      .then(d => setServedSet(new Set((d && !d.none && d.classes) || [])))
+      .catch(() => {})
+    loadLabeled()
+  }, [loadLabeled])
   // 서버 영속 참조샷(shots.json) = 단일 소스. localStorage 는 오프라인 폴백일 뿐이다.
   // 로드 성공 시 통째 교체해서 stale 키를 폐기하고 서버 기준으로 맞춘다.
   const loadShots = useCallback(() => {
@@ -101,7 +123,7 @@ function AutoLabelView({ onPrep, active }) {
   const [reviewFrames, setReviewFrames] = useState([])
   const [zoomFrame, setZoomFrame] = useState(null)      // 검수에서 클릭해 확대한 프레임
 
-  const [session, setSession] = useState(() => localStorage.getItem('parts_session_v1') || null)
+  const [session, setSession] = useState(() => localStorage.getItem(SESSION_KEY) || null)
   const [labeledMap, setLabeledMap] = useState({})  // {영상: {labels,frames}} 현재 세션에 라벨된 테이크
   const [labelJob, setLabelJob] = useState(null)
   const [labelStatus, setLabelStatus] = useState(null)
@@ -128,14 +150,17 @@ function AutoLabelView({ onPrep, active }) {
     return v?.key || (curPartFolder ? `${curPartFolder.folder}/${name}` : name)
   }
   const srcKey = src ? keyOf(src) : null
+  const srcRef = useRef(null); srcRef.current = src   // 늦게 온 응답이 지금 보는 영상 것인지 가린다
 
   const markReady = (name, cnt) => setFolders(prev => prev.map(f => ({
     ...f, videos: f.videos.map(v => v.name === name ? { ...v, ready: true, count: cnt } : v)
   })))
   const prepareSrc = async (name, key) => {   // 프레임 미컷이면 컷 (key=부품경로 키, 없으면 name)
     setPreparing(true)
-    const d = await fetch(`/api/autolabel/prepare?src=${encodeURIComponent(key || name)}`).then(r => r.json())
-    setPreparing(false); setCount(d.count || 0); markReady(name, d.count || 0)
+    const d = await api(`/api/autolabel/prepare?src=${encodeURIComponent(key || name)}`)
+    setPreparing(false)
+    if (srcRef.current === name) setCount(d.count || 0)   // 자르는 사이 다른 영상으로 옮겼으면 그 영상의 프레임 수를 덮지 않는다
+    if (!d.error) markReady(name, d.count || 0)   // 실패를 준비됨(0장)으로 적으면 다시 골라도 안 자른다
   }
   const prepareAll = async (pfs) => {   // 그룹 전체 프레임 미리 컷(탭 전에 자동, 백그라운드)
     // 아직 안 잘린 영상만 센다(이미 캐시된 것은 건너뛰므로 진행률에 넣으면 안 됨)
@@ -151,14 +176,13 @@ function AutoLabelView({ onPrep, active }) {
   }
 
   const loadFolders = useCallback(() => {
-    fetch('/api/autolabel/folders').then(r => r.json()).then(d => setFolders(d))
+    api('/api/autolabel/folders').then(d => {
+      if (Array.isArray(d)) setFolders(d)
+      else setAlertMsg(m => m || `부품 목록을 불러오지 못했습니다: ${d.error}`)   // 이미 떠 있는 알림은 덮지 않는다
+    })
   }, [])
   const loadSessions = useCallback(() => {
-    fetch('/api/sam2/parts_sessions').then(r => r.json()).then(list => {
-      const saved = localStorage.getItem('parts_session_v1')
-      const found = list.find(s => s.session === saved) || list[0]   // 단일 영속 세션(부품별 저장소 합성) 자동 채택
-      if (found) { setSession(found.session); setLabeledMap(found.videos || {}); localStorage.setItem('parts_session_v1', found.session) }
-    }).catch(() => {})
+    restoreSession(s => { setSession(s.session); setLabeledMap(s.videos || {}) })
   }, [])
   useEffect(() => { loadFolders() }, [loadFolders])
   useEffect(() => { loadSessions() }, [loadSessions])
@@ -275,9 +299,7 @@ function AutoLabelView({ onPrep, active }) {
     }
     if (r.removed_labels) {   // 참조샷이 0개가 되면 서버가 그 영상 라벨까지 지운다
       setAlertMsg(`참조샷이 없어져 ${src} 의 라벨 ${r.removed_labels}건도 함께 삭제했습니다.`)
-      loadFolders(); loadSessions()
-      fetch('/api/sam2/labeled_parts').then(x => x.json())
-        .then(x => setLabeledAnywhere(new Set(x.parts || []))).catch(() => {})
+      loadFolders(); loadSessions(); loadLabeled()
     }
   }
 
@@ -317,30 +339,34 @@ function AutoLabelView({ onPrep, active }) {
     // 이 부품에서 참조샷을 찍은 영상 전부를 한 번에 처리한다(예전에는 현재 영상만 했다)
     const single = labelTargets.length === 1
     const r = single
-      ? await fetch('/api/sam2/parts_label', {
+      ? await api('/api/sam2/parts_label', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ session, video: keyOf(labelTargets[0].name), shots: labelTargets[0].shots })
-        }).then(x => x.json())
-      : await fetch('/api/sam2/parts_label_batch', {
+        })
+      : await api('/api/sam2/parts_label_batch', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ session, items: labelTargets.map(x => ({ video: keyOf(x.name), shots: x.shots })) })
-        }).then(x => x.json())
+        })
     if (r.error) { setLabelStatus({ error: r.error }); return }
-    if (r.session) { setSession(r.session); localStorage.setItem('parts_session_v1', r.session) }
+    if (r.session) { setSession(r.session); localStorage.setItem(SESSION_KEY, r.session) }
     setLabelJob(r.job); setLabelStatus({ stage: 'start', running: true, video: src })
   }
   useEffect(() => {
     if (!labelJob || !labelStatus?.running) return
+    let missed = false
     const t = setInterval(async () => {
-      const d = await fetch(`/api/sam2/status?job=${labelJob}`).then(r => r.json())
+      const d = await api(`/api/sam2/status?job=${labelJob}`)
+      // 상태를 못 받으면(stage 없음) 한 번 더 묻고, 그래도 실패면 멈추고 오류를 보여준다
+      if (d.error && !d.stage && !missed) { missed = true; return }
+      missed = false
       setLabelStatus(d)
       if (!d.running) {
         clearInterval(t)
         if (d.stage === 'done') {
-          if (d.session) { setSession(d.session); localStorage.setItem('parts_session_v1', d.session) }
+          if (d.session) { setSession(d.session); localStorage.setItem(SESSION_KEY, d.session) }
           if (d.results) setLabeledMap(m => { const n = { ...m }; d.results.forEach(x => { n[x.video] = { labels: x.labels, frames: x.frames } }); return n })
           else if (d.video) setLabeledMap(m => ({ ...m, [d.video]: { labels: d.labels, frames: d.frames } }))
-          fetch('/api/sam2/labeled_parts').then(r => r.json()).then(x => setLabeledAnywhere(new Set(x.parts || []))).catch(() => {})   // 검수 활성 목록 갱신
+          loadLabeled()   // 검수 활성 목록 갱신
           openReview()   // 라벨 생성이 끝나면 바로 검수 화면을 띄운다(눈으로 확인하는 것이 다음 단계라서)
         }
       }
@@ -348,7 +374,7 @@ function AutoLabelView({ onPrep, active }) {
     return () => clearInterval(t)
   }, [labelJob, labelStatus?.running])
 
-  const goPart = (i) => { setPartIdx(Math.max(0, Math.min(i, partFolders.length - 1))); setTakeIdx(0); setSelVideo(null) }
+  const goPart = (i) => { setPartIdx(Math.max(0, Math.min(i, partFolders.length - 1))); setSelVideo(null) }
 
   const activeMask = masks[shotKey(src, idx)] || null   // 현재 프레임의 마스크만 표시(프레임 바뀌면 자동으로 사라짐)
   // 마스크 결과를 원본 자리에 그대로 얹을 수 있는 상태인가.
@@ -376,8 +402,7 @@ function AutoLabelView({ onPrep, active }) {
     if (r.error) { setAlertMsg(r.error); return }
     setPtsBySrc(prev => { const n = { ...prev }; delete n[name]; return n })   // 이 영상 탭 정리
     if (selVideo === name) setSelVideo(null)
-    loadFolders(); loadSessions()
-    fetch('/api/sam2/labeled_parts').then(x => x.json()).then(x => setLabeledAnywhere(new Set(x.parts || []))).catch(() => {})
+    loadFolders(); loadSessions(); loadLabeled()
   }
 
   return (
@@ -942,17 +967,16 @@ function PartsApp({ onPrep, active }) {
   const fmtElapsed = (x) => { const h = Math.floor(x / 3600), m = Math.floor(x % 3600 / 60), y = x % 60
     return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(y).padStart(2, '0') }
 
+  const loadModels = useCallback(() => {
+    fetch('/api/sam2/models').then(r => r.json()).then(d => setModels(d.models || [])).catch(() => {})
+  }, [])
   const loadTrain = useCallback(() => {   // 모달 열 때 폴더+라벨 현황 갱신
     fetch('/api/autolabel/folders').then(r => r.json()).then(setFolders).catch(() => {})
     // 모델 목록도 같이 받는다. 예전에는 학습이 끝났을 때만 받아서, 처음 들어오면
     // models 가 빈 배열이라 '모델 이력' 버튼 자체가 안 나왔다(저장 모델을 볼 방법이 없었다).
-    fetch('/api/sam2/models').then(r => r.json()).then(d => setModels(d.models || [])).catch(() => {})
-    fetch('/api/sam2/parts_sessions').then(r => r.json()).then(list => {
-      const saved = localStorage.getItem('parts_session_v1')
-      const found = list.find(s => s.session === saved) || list[0]   // 단일 영속 세션(부품별 저장소 합성) 자동 채택
-      if (found) { setSession(found.session); setLabeledMap(found.videos || {}); setTrainedVideos(found.trained || []); localStorage.setItem('parts_session_v1', found.session) }
-    }).catch(() => {})
-  }, [])
+    loadModels()
+    restoreSession(s => { setSession(s.session); setLabeledMap(s.videos || {}); setTrainedVideos(s.trained || []) })
+  }, [loadModels])
 
   const [partSort, setPartSort] = useState(readPartSort)   // 부품 목록(탭2)에서 고른 정렬을 따른다
   useEffect(() => { const h = () => setPartSort(readPartSort()); addEventListener('partsortchange', h); return () => removeEventListener('partsortchange', h) }, [])   // 탭2 정렬 바뀌면 따라감
@@ -1017,10 +1041,10 @@ function PartsApp({ onPrep, active }) {
 
   const runTrain = async () => {
     const classes = selected.map(it => it.part)
-    const r = await fetch('/api/sam2/multiclass', {
+    const r = await api('/api/sam2/multiclass', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ session, epochs, classes, augment: true })   // 배경 합성 증강 항상 적용
-    }).then(x => x.json())
+    })
     if (r.error) { setJob('err'); setStatus({ error: r.error, running: false, log: [] }); return }
     setApplied(false)                                  // 새로 학습하면 이전 적용 표시는 무효
     setJob(r.job); setStatus({ stage: 'start', running: true, log: [] })   // 학습 시작 → 로그 뷰어로 전환
@@ -1069,7 +1093,7 @@ function PartsApp({ onPrep, active }) {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model_id: mid })
     }).then(x => x.json()).catch(() => ({ error: '삭제 실패' }))
     if (r.error) { notify(r.error); return }
-    fetch('/api/sam2/models').then(x => x.json()).then(d => setModels(d.models || [])).catch(() => {})
+    loadModels()
   }
 
   // 현재 위치·잡을 세션스토리지에 저장 → F5(같은 탭 새로고침) 때 있던 자리로 복원
@@ -1087,7 +1111,7 @@ function PartsApp({ onPrep, active }) {
     if (page === 'training') {
       loadTrain()                                    // 학습 설정/결과 어느 쪽이든 부품목록 재로딩
       fetch('/api/sam2/served').then(r => r.json()).then(d => setServed(d && !d.none ? d : null)).catch(() => {})
-      fetch('/api/sam2/models').then(r => r.json()).then(d => setModels(d.models || [])).catch(() => {})
+      loadModels()
       if (jb) fetch(`/api/sam2/status?job=${jb}`).then(r => r.json())
         .then(d => { if (d && !d.error) setStatus(d); else { setJob(null) } })
         .catch(() => { setJob(null) })
@@ -1154,7 +1178,7 @@ function PartsApp({ onPrep, active }) {
   useEffect(() => {
     if (!doneStage) return
     loadServed()
-    fetch('/api/sam2/models').then(r => r.json()).then(d => setModels(d.models || [])).catch(() => {})
+    loadModels()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doneStage])
   // 학습이 끝나면 왼쪽 목록을 '실제로 학습된 부품'으로 맞춘다(status.per_class = {부품: 장수}).
