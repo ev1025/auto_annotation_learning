@@ -21,7 +21,7 @@
 ## 2. 시스템 아키텍처 및 파이프라인
 
 웹 대시보드 하나(:7862)가 등록·라벨·학습·평가를 모두 담당하고, 현장이 호출하는 추론 API(:9412)는 별도 프로세스다.
-학습은 별도 서비스가 아니라 대시보드 프로세스 안의 백그라운드 스레드로 돈다.
+학습은 대시보드가 띄우는 별도 프로세스(`train_proc.py`)로, 라벨 생성은 대시보드 안의 백그라운드 스레드로 돈다.
 
 ```mermaid
 flowchart TD
@@ -45,7 +45,7 @@ flowchart TD
 | 컴포넌트 | 위치 | 포트 | 역할 |
 |---|---|---|---|
 | 대시보드 API + 프론트 | `backend/autolearning/dashboard_api.py` | 7862 | 등록·목록·라벨·학습·평가 화면과 API. `frontend/dist` 를 같이 서빙 |
-| SAM2 · YOLO 학습 | `backend/autolearning/sam2_autolabel.py` | (스레드) | 라벨 생성, 데이터셋 통합, 학습, 모델 비교·적용 |
+| SAM2 · YOLO 학습 | `backend/autolearning/sam2_autolabel.py` · `train_proc.py` | - | 라벨 생성(스레드), 데이터셋 통합·학습(별도 프로세스), 모델 비교·적용 |
 | 프레임·영상 인덱스 | `backend/autolearning/autolabel.py` | - | 영상 탐색, 프레임 추출·캐시 |
 | 부품 등록 | `backend/autolearning/parts_registry.py` | - | 카테고리·부품 CRUD, 업로드, 프레임 추출 작업 |
 | 메타데이터 DB | `backend/db/` + Postgres 16 | 5432 | 부품·영상·프레임·주석·학습이력 색인 |
@@ -59,23 +59,32 @@ xr_autolearning/
 │  ├─ autolearning/
 │  │  ├─ dashboard_api.py        # FastAPI 라우트 + 프론트 서빙 (:7862)
 │  │  ├─ sam2_autolabel.py       # 라벨 생성·학습·평가·적용 (핵심 모듈)
+│  │  ├─ train_proc.py           # 학습을 별도 프로세스로 돌리는 실행기
+│  │  ├─ gt_eval.py              # 사람 정답(GT) 만들기 · 채점
 │  │  ├─ autolabel.py            # 영상 인덱스 · 프레임 추출/캐시
-│  │  └─ parts_registry.py       # 부품·카테고리 등록, 업로드
+│  │  ├─ parts_registry.py       # 부품·카테고리 등록, 업로드
+│  │  └─ part_codes.py           # 부품 번호표(이름 -> 바뀌지 않는 번호)
 │  ├─ db/
 │  │  ├─ models.py               # 스키마 6테이블 (SQLAlchemy 2.x)
 │  │  ├─ session.py              # 접속 URL 조립 · 경로 상대화 헬퍼
 │  │  ├─ migrate_from_files.py   # 파일 -> DB 동기화(부품 단위 upsert + prune)
+│  │  ├─ add_part_code.py        # 부품 번호 열 추가(1회용)
 │  │  ├─ reads.py                # 조회의 DB 구현(파일 구현과 동일 형태)
 │  │  └─ verify_reads.py         # 파일판 vs DB판 결과 동등성 비교
 │  └─ yolo_server/server.py      # 현장 추론 API (:9412)
 ├─ frontend/
 │  ├─ src/App.jsx                # 3탭 SPA (부품 등록 / 목록 / 학습)
-│  └─ src/app.css                # 디자인 토큰(타입·간격·컨트롤 높이)
+│  ├─ src/RecogPage.jsx          # 부품 인식 화면(카메라, recog.html)
+│  ├─ src/app.css                # 디자인 토큰(타입·간격·컨트롤 높이)
+│  └─ public/                    # 단독 화면: mAP_Test.html(채점) · gt_label.html(정답 만들기)
 ├─ scripts/
 │  ├─ config.py                  # 공용 경로·학습 기본값
 │  ├─ eval_gt.py                 # GT 라벨로 실제 mAP 측정
 │  └─ experiments/               # 서버 학습·모델 비교·추론 벤치(목록은 그 폴더 README)
-├─ deploy/docker-compose.dev.yml # Postgres 16 (127.0.0.1 바인딩)
+├─ tests/                        # 단위 시험(DB 서버·GPU·모델 없이 돈다)
+├─ deploy/                       # 개발 PC DB(docker-compose.dev.yml) · 토르 배포(install_thor.sh) · XR 서버 연동
+├─ docs/ · records/              # 서버 학습 기록 · 시도 기록
+├─ archive/                      # 지난 실험 화면(지금은 안 씀)
 ├─ data/                         # 원본(git 제외)
 │  ├─ bell412/<부품>/videos/     #   등록 영상
 │  ├─ bell412/<부품>/gt/         #   사람이 그린 정답 라벨(평가 전용)
@@ -116,7 +125,7 @@ xr_autolearning/
 |---|---|---|
 | FastAPI | 0.139.2 | 대시보드 API, 추론 API |
 | React + Vite | 18.3 / 6.x | 대시보드 프론트(빌드 산출물을 FastAPI가 서빙) |
-| Docker Compose | - | Postgres만 컨테이너. 애플리케이션은 venv 프로세스 |
+| Docker Compose | - | 개발 PC는 Postgres만 컨테이너(앱은 venv 프로세스), 토르는 DB·대시보드·추론 서버 3개 모두 컨테이너 |
 
 - 형상 관리: `data/`, `results/`, `*.pt`, `*.onnx`, `deploy/.env` 는 git 추적 제외. 코드와 설정만 추적한다
 - DB 경로는 저장소 루트 기준 상대경로 + POSIX 구분자로 저장한다. 절대경로를 넣으면 Linux·컨테이너에서 전부 깨진다
@@ -129,7 +138,7 @@ xr_autolearning/
 
 ### 4.1 데이터 소스
 
-**운영 데이터(등록 부품)**
+**운영 데이터(등록 부품, 2026-08-14 집계)**. 지금 서비스 모델은 47종으로 학습했고, 그 규모는 `오토러닝_기술문서.md` 1절에 있다
 
 | 항목 | 규모 | 포맷 | 상태 |
 |---|---|---|---|
@@ -143,11 +152,11 @@ xr_autolearning/
 
 | 항목 | 규모 | 용도 |
 |---|---|---|
-| GT 정답 라벨 | a_test 30장, gearbox 40장 | 실제 mAP 측정 |
+| GT 정답 라벨 | a_test 30장, gearbox 40장, 시험 대상 5종 x 10장 | 실제 mAP 측정 |
 | 내부 평가 영상 | a_test 1개, gearbox 4개 | 미학습 영상 검출률 |
 
 - 평가 영상은 부품 폴더 안 `eval/` 에 둔다. 영상 인덱스가 이 폴더를 건너뛰어 등록·학습에 섞이지 않는다
-- GT는 2개 부품에만 있다. 나머지 33종은 실제 정확도를 측정할 수단이 없다(7장 한계 참조)
+- GT가 없는 부품은 실제 정확도를 측정할 수단이 없다(8장 한계 참조)
 
 ### 4.2 전처리
 
@@ -156,7 +165,7 @@ xr_autolearning/
 | 프레임 서브샘플 | 영상당 목표 200장. `stride = 전체 프레임 / 200` 으로 건너뛰며 저장 |
 | 좌표 정규화 | 탭 포인트·박스 모두 0~1로 저장. 원본 해상도가 바뀌어도 유효 |
 | 클래스 재매핑 | 부품별 라벨은 전부 class 0으로 저장되므로, 통합 시 부품명 -> 클래스 인덱스로 다시 쓴다 |
-| 배경 합성 증강 | 학습 객체를 SAM2로 오려 실배경에 붙여 400장 추가 |
+| 배경 합성 증강 | 학습 객체를 SAM2로 오려 실배경에 붙여 실촬의 3배 추가(`config.SYNTH_MULT`) |
 
 **실데이터 변환 예시** (a_test 부품, `train` 영상 0번 프레임)
 
@@ -187,7 +196,7 @@ xr_autolearning/
 |---|---|---|
 | 프레임 목표 200장 | 영상 길이와 무관하게 약 200장으로 서브샘플 | 30fps 원본을 다 쓰면 연속 프레임이 거의 같은 그림이라 학습 이득 없이 시간만 늘어난다 |
 | 참조샷 방식 | 사람이 몇 장만 찍고 나머지는 전파 | 전 프레임 수작업 라벨링(200장)을 10장으로 줄이는 것이 이 파이프라인의 존재 이유다 |
-| 배경 합성 증강 | 객체를 오려 실배경 400장에 붙임 | 부품이 항상 같은 작업대에서 촬영돼 배경에 과적합된다. 5.3에서 효과를 실측했다 |
+| 배경 합성 증강 | 객체를 오려 실배경에 붙임(실촬의 3배) | 부품이 항상 같은 작업대에서 촬영돼 배경에 과적합된다. 5.3에서 효과를 실측했다 |
 | 합성 시 클래스 균등 추출 | 클래스를 먼저 고르고 그 안에서 객체를 뽑음 | 한 통에서 뽑으면 라벨이 많은 부품이 합성 이미지까지 독점해 불균형이 증폭된다 |
 | 평가 conf 0.4 | 학습 후 검출률 측정 임계값 | 재현율 쪽을 보려는 값. 현장 서빙(0.7)보다 낮다 |
 | 서빙 conf 0.7 | 추론 API가 0.7 미만 검출을 응답에서 제외 | 현장 오탐이 사용자 신뢰를 깎기 때문에 정밀도 우선 |
@@ -310,7 +319,7 @@ test_00146  GT [778,913,982,1232]   PRED [200,555,323,689]   conf 0.37  IoU 0.00
 | GT 기준 mAP@0.5 | 0.061 |
 
 - 12배 차이가 난다. 인식률은 "뭔가를 검출했다"는 사실만 세기 때문에 엉뚱한 물체를 잡아도 올라간다
-- 현재 적용·롤백 판단이 이 인식률 위에 서 있다. 오검출 모델을 "적용 권장"으로 밀 수 있다(7장 한계)
+- 현재 적용·롤백 판단이 이 인식률 위에 서 있다. 오검출 모델을 "적용 권장"으로 밀 수 있다(8장 한계)
 - GT 측정은 `scripts/eval_gt.py` 로 언제든 재현할 수 있다
 
 <br>
@@ -337,10 +346,10 @@ GET http://<토르 IP>:7862/api/xr/parts        # Thor (사내망)
 
 ```json
 {
-  "count": 36,
+  "count": 2,
   "parts": [
-    { "name": "gearbox", "category": "Gearbox", "model3d": "/api/xr/parts/gearbox/model3d" },
-    { "name": "borescope", "category": "Tools", "model3d": null }
+    { "name": "Igb_gearbox", "category": "Igb", "model3d": "/api/xr/parts/Igb_gearbox/model3d" },
+    { "name": "Tools_borescope", "category": "Tools", "model3d": null }
   ]
 }
 ```
@@ -348,16 +357,16 @@ GET http://<토르 IP>:7862/api/xr/parts        # Thor (사내망)
 | 필드 | 뜻 | 주의 |
 |------|-----|------|
 | `name` | 부품 이름 | **판별 키.** 추론 응답의 `detection_class` 와 문자열이 같다 |
-| `category` | `Gearbox` / `Tools` | 미분류는 `null`. 값이 늘 수 있으니 하드코딩하지 않는다 |
+| `category` | `Igb` / `Tailrotor` / `Tools` | 미분류는 `null`. 값이 늘 수 있으니 하드코딩하지 않는다 |
 | `model3d` | 3D 모델 내려받기 경로 | 없으면 `null` |
 
 3D 모델은 DB 에 경로만 있고 파일은 파일시스템에 있다. 그래서 경로를 그대로 주지 않고
 내려받기 URL 을 준다.
 
 ```
-GET http://<서버IP>:7862/api/xr/parts/gearbox/model3d
--> 200  Content-Disposition: attachment; filename="gearbox.glb"  (파일 바이트)
--> 404  {"error": "3D 모델이 없습니다.", "part": "gearbox"}
+GET http://<서버IP>:7862/api/xr/parts/Igb_gearbox/model3d
+-> 200  Content-Disposition: attachment; filename="Igb_gearbox.glb"  (파일 바이트)
+-> 404  {"error": "3D 모델이 없습니다.", "part": "Igb_gearbox"}
 ```
 
 지원 확장자: `.glb` `.gltf` `.obj` `.stl` `.ply` `.fbx`
@@ -402,7 +411,6 @@ docker compose -f deploy/docker-compose.dev.yml up -d
 cd frontend && npm install && npm run build && cd ..
 
 # 3) 대시보드 (등록·라벨·학습·평가)  -> http://127.0.0.1:7862
-set XR_DB_READS=1
 set DASH_HOST=0.0.0.0
 venv\Scripts\python.exe backend/autolearning/dashboard_api.py
 
@@ -417,9 +425,12 @@ venv\Scripts\python.exe backend/db/migrate_from_files.py          # --dry-run �
 # GT 로 실제 mAP 측정
 venv\Scripts\python.exe scripts/eval_gt.py                        # 현재 서비스 모델
 venv\Scripts\python.exe scripts/eval_gt.py --weights <best.pt>    # 특정 모델
+
+# 단위 시험(DB 서버 · GPU · 모델 없이 돈다)
+venv\Scripts\python.exe -m unittest discover -s tests
 ```
 
-- `XR_DB_READS=1` 이 없으면 조회가 조용히 파일 폴백으로 동작한다. `GET /api/db/status` 가 `{"source":"db"}` 인지 확인한다
+- 조회는 모두 DB 에서 한다. `GET /api/db/status` 가 `"db": true` 인지 확인한다(DB 가 끊기면 조회가 503 을 돌려준다)
 
 **추론 API 응답 예시** (`POST /detect`, 필드 `image` + `camera_id`)
 
@@ -451,10 +462,10 @@ venv\Scripts\python.exe scripts/eval_gt.py --weights <best.pt>    # 특정 모�
 **한계점**
 
 - **평가 지표 신뢰도**: 화면의 인식률은 정답 없이 검출 여부만 센 값이다. 같은 모델에서 GT mAP와 12배 차이가 났다(5.5). 적용·롤백 판단이 이 값 위에 있다
-- **GT 부족**: 정답 라벨이 a_test·gearbox 2종뿐이다. 나머지 33종은 실제 정확도를 잴 수 없다
+- **GT 부족**: 정답 라벨이 a_test·gearbox 와 시험 대상 5종(10장씩)뿐이다. 나머지 부품은 실제 정확도를 잴 수 없다
 - **기체 장착 구간**: 지금 서비스 모델 260907_181414 도 평가영상 test3 · 4(기체 장착) 검출률이 0.514 · 0.020 이다(docs/서버학습기록_xr_dash_260901.md)
 - **치명적 망각**: 매 학습이 from-scratch라 새 부품만 학습하면 기존 부품을 잊는다. 비교 화면으로 사고를 잡을 뿐, 구조적으로 막지는 못한다
-- **기동 절차 수동**: Postgres·대시보드·추론 서버를 각각 띄워야 하고, 환경변수를 빠뜨리면 반쪽으로 뜬다
+- **개발 PC 기동 절차 수동**: Postgres·대시보드·추론 서버를 각각 띄워야 한다(토르는 compose 하나로 뜬다)
 - **직접 촬영 미구현**: 등록은 파일 업로드만 된다. 웹캠 촬영은 보안 컨텍스트(HTTPS 또는 localhost) 제약 때문에 보류했다
 - **유물 컬럼**: `part_videos.role` 은 항상 `train` 이고 읽는 코드가 없다. 마이그레이션 시점을 기다리는 중이다
 
@@ -463,9 +474,8 @@ venv\Scripts\python.exe scripts/eval_gt.py --weights <best.pt>    # 특정 모�
 1. a_test 학습 라벨 육안 검증. 배경을 잡고 있는지 확인한다. 라벨이 원인이면 학습 조건을 아무리 바꿔도 소용없다
 2. 라벨이 원인으로 확인되면 마스크 영역을 좁혀 재라벨 -> 재학습 -> `eval_gt.py` 로 전후 비교
 3. 평가 화면의 판단 근거 교체. GT가 있는 부품은 mAP를, 없는 부품만 인식률을 쓰고 화면에 그 차이를 명시
-4. 부품당 GT 라벨 최소 장수 기준을 정하고 나머지 33종에 확보
-5. 기동 스크립트 하나로 3개 프로세스 기동, `XR_DB_READS` 기본값을 DB로 전환
-6. Thor 패키징. 학습까지 포함할지에 따라 이미지 구성이 달라진다
+4. 부품당 GT 라벨 최소 장수 기준을 정하고 GT가 없는 부품에 확보
+5. 개발 PC 기동 스크립트 하나로 3개 프로세스 기동
 
 **논의사항 1: 망각을 어떻게 막을 것인가**
 

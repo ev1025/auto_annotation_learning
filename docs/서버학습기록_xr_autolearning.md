@@ -34,7 +34,7 @@
 | 맞춘 장수 | 사진마다 그 부품 이름으로 낸 박스가 GT 와 IoU 0.5 이상이면 1장(`gt_viewer.py dump`, imgsz 640, conf 0.25). `scripts/gt_preds.js` 로 다시 셀 수 있다 |
 
 - 학습 곡선의 mAP 는 쓰지 않았다. ablation 계열은 val 이 train 과 같은 폴더이고, 36종 벤치의 검증셋은 SAM2 라벨이거나 학습 사진 복사본이라 전부 0.98 ~ 0.99 다
-- 같은 retrain3x 11m 도 imgsz 960(`gt40_new.py`)에서는 gearbox 29/40, imgsz 640(`gt_viewer.py`)에서는 28/40 이다. 비교할 때 imgsz 를 맞춘다
+- 같은 retrain3x 11m 도 imgsz 960(`scripts/experiments/server_bench/gt40_new.py`)에서는 gearbox 29/40, imgsz 640(`gt_viewer.py`)에서는 28/40 이다. 비교할 때 imgsz 를 맞춘다
 
 ### 서버에서 돌지 않은 학습
 
@@ -360,7 +360,7 @@
 | yolov8s | 08-26 13:29 ~ 17:24 | 미채점 | - |
 
 - 11m 의 구간별 AP50: test1 0.901 · test2 1.000 · test3 0.981 · test4 0.406 · a_test 0.959
-- 사람 GT gearbox 40장(imgsz 960, `gt40_new.py`): conf 0.25 에서 29/40, conf 0.70 에서 20/40(`docs/서버학습기록_xr_dash_260901.md`)
+- 사람 GT gearbox 40장(imgsz 960, `scripts/experiments/server_bench/gt40_new.py`): conf 0.25 에서 29/40, conf 0.70 에서 20/40(`docs/서버학습기록_xr_dash_260901.md`)
 - 판정: yolo11m 을 서비스 모델 260825_022437 로 올렸다. panel400 11m 대비 +1장은 95% CI [-2, +5] 로 차이가 없다(커밋 1a8400f). 09-01 확인 때 8001 · 9412 의 model.pt 가 이 best.pt 였고(커밋 b49d7fa), 09-08 에 260907_181414 로 바뀌었다
 - 근거: 서버 `results/bench/260824_retrain3x/*/{args.yaml, results.csv}`(data = benchset_3x, labels.jpg md5 ab2deb3b…), `results/gt70/260829_base/summary.txt`
 
