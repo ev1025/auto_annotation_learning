@@ -59,9 +59,6 @@ exp_sam2_test/
 # 실험 결과 · 기록은 git 밖(로컬 사본). 정리본은 docs/서버학습기록_*.md
 results/*
 
-# 아카이브 프론트(전체 대시보드) 빌드산출물·의존성
-archive/exp_dashboard/dist/
-archive/exp_dashboard/node_modules/
 backend/*/__pycache__/
 
 # DB 로컬 볼륨·테스트 산출물

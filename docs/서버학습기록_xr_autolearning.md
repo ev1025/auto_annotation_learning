@@ -115,7 +115,7 @@
 
 - SAM + DINOv2 갤러리는 τ 0.85 에서 정밀도 0.927(재현율 0.162)로 무검수 기준(0.87)을 처음 넘겼다
 - 등록 dry-run(gearbox): `regreal` 49장 중 48장 채택(박스 108), 1탭 참조 `reg_gb` 33장 중 20장 채택(박스 25)
-- 근거: 서버 `results/dashboard/exp_results/zeroshot/*.json` 8개(git `d823d1a^` 과 같은 파일), 루트 `zs_eval.log` · `zs_gsam.log` · `samclip.log` · `gallery.log` · `regreal.log` · `reg_gb.log`, `archive/backend/dashboard_content.yaml` 방법 2 ~ 5
+- 근거: 서버 `results/dashboard/exp_results/zeroshot/*.json` 8개(git `d823d1a^` 과 같은 파일), 루트 `zs_eval.log` · `zs_gsam.log` · `samclip.log` · `gallery.log` · `regreal.log` · `reg_gb.log`, git `d217732` 의 `archive/backend/dashboard_content.yaml` 방법 2 ~ 5
 
 ### 2.5 07-22 gearbox 등록 → 5클래스 증분 학습 (2판)
 

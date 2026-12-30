@@ -84,7 +84,6 @@ xr_autolearning/
 ├─ tests/                        # 단위 시험(DB 서버·GPU·모델 없이 돈다)
 ├─ deploy/                       # 개발 PC DB(docker-compose.dev.yml) · 토르 배포(install_thor.sh) · XR 서버 연동
 ├─ docs/ · records/              # 기술문서 · 서버 학습 기록 · 시도 기록
-├─ archive/                      # 지난 실험 화면(지금은 안 씀)
 ├─ models/                       # 모델 파일(git 제외)
 │  ├─ model.pt · model.onnx      #   지금 서비스 중인 모델(적용하면 바뀐다)
 │  └─ pretrained/                #   받아 온 모델: SAM2 · yolo11m.pt(학습 시작점)
