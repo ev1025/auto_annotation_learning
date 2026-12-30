@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """GT 사진에 정답·예측 박스를 겹쳐 브라우저에서 비교하는 뷰어.
 
-화면은 레포 루트의 gt_viewer.html 이 정본이다(직접 고친다). 여기서는 데이터만 갈아끼운다.
+화면은 같은 폴더의 gt_viewer.html 이 정본이다(직접 고친다). 여기서는 데이터만 갈아끼운다.
 
   python scripts/experiments/gt_viewer.py dump   실험·모델별 예측 -> scripts/gt_preds.js
   python scripts/experiments/gt_viewer.py share  외부 전달용 한 파일(gt_viewer.html 에 사진·데이터 내장)
@@ -100,7 +100,7 @@ def gt_images():
 
 
 PREDS = BASE / "scripts" / "gt_preds.js"       # 예측 데이터(window.D). 화면이 <script> 로 읽는다
-HTML_PATH = BASE / "gt_viewer.html"            # 화면 정본. share 가 읽기만 한다
+HTML_PATH = Path(__file__).resolve().with_name("gt_viewer.html")   # 화면 정본. share 가 읽기만 한다
 
 
 def dump(dst: Path):
@@ -160,6 +160,7 @@ def share(dst: Path, long_side: int = 1024, q: int = 80):
                   HTML_PATH.read_text(encoding="utf-8"), count=1, flags=re.S).replace(
         '<script src="scripts/gt_preds.js"></script>',
         "<script>window.D = " + json.dumps(data, ensure_ascii=False) + ";</script>")
+    dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(html, encoding="utf-8")
     print(f"외부용 한 파일: {dst} ({dst.stat().st_size/1048576:.1f} MB · 사진 {len(data['images'])}장 내장)")
 
@@ -171,4 +172,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "dump":
         dump(Path(sys.argv[2]) if len(sys.argv) > 2 else PREDS)
     else:
-        share(Path(sys.argv[2]) if len(sys.argv) > 2 else BASE / "gt_viewer_공유.html")
+        share(Path(sys.argv[2]) if len(sys.argv) > 2 else BASE / "results" / "gt_viewer_공유.html")

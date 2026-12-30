@@ -75,30 +75,35 @@ class DataYaml(unittest.TestCase):
         _env.reset()
         for n in self.NAMES:
             _env.make_part(n, frames=5)
-        table = _env.TMP / "data" / "part_codes.json"
+        table = PARTS / "parts" / "part_codes.json"
+        table.parent.mkdir()
         table.write_text(json.dumps({n: i for i, n in enumerate(self.NAMES)}), encoding="utf-8")
-        got = []
+        got, where = [], []
+        self.addCleanup(os.chdir, os.getcwd())       # 실험 스크립트 두 개는 작업 폴더를 옮긴다
 
         def train(data, **kw):                  # 학습은 하지 않고 ultralytics 가 이름을 어떻게 읽는지만 본다
             got.append(YAML.load(data)["names"])
             raise RuntimeError("stop")
 
-        model = SimpleNamespace(add_callback=lambda *a: None, train=train)
-        with mock.patch.dict(sys.modules, ultralytics=SimpleNamespace(YOLO=lambda w: model)), \
+        def yolo(weights):
+            where.append(os.getcwd())
+            return SimpleNamespace(add_callback=lambda *a: None, train=train)
+
+        with mock.patch.dict(sys.modules, ultralytics=SimpleNamespace(YOLO=yolo)), \
                 mock.patch.dict(sa.JOBS, t={}), \
                 mock.patch.multiple(build_multiclass, BASE=str(_env.TMP), PART_CODES=str(table)), \
                 mock.patch.object(sys, "argv", ["x", "--labels", str(_env.TMP)]), \
-                mock.patch.dict(os.environ, XR_BASE=str(_env.TMP), XR_CLASSES=",".join(self.NAMES)), \
+                mock.patch.dict(os.environ, XR_BASE=".", XR_CLASSES=",".join(self.NAMES)), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             sa._run_multiclass("t", "s", 1)     # 오류는 안에서 받아 기록한다
             yml, _ = eval_gt.build_dataset([], dict(enumerate(self.NAMES)), _env.TMP / "results" / "gt")
             got.append(YAML.load(yml)["names"])
-            with self.assertRaisesRegex(RuntimeError, "stop"):
-                build_multiclass.main()
-            with self.assertRaisesRegex(RuntimeError, "stop"):
-                runpy.run_path(str(_env.ROOT / "scripts" / "experiments" / "train_2class_server.py"),
-                               run_name="__main__")
+            for name in ("build_multiclass.py", "train_2class_server.py"):
+                os.chdir(_env.TMP)                   # 저장소 맨 위에서 XR_BASE=. 로 돌린다
+                with self.assertRaisesRegex(RuntimeError, "stop"):
+                    runpy.run_path(str(_env.ROOT / "scripts" / "experiments" / name), run_name="__main__")
         self.assertEqual([dict(enumerate(self.NAMES))] * 4, got)
+        self.assertEqual([str(_env.config.PRETRAINED_DIR)] * 2, where[-2:])     # 받아 온 모델은 스크립트에서도 한 폴더에 모인다
 
 
 class BenchInfer(unittest.TestCase):

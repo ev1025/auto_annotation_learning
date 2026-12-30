@@ -12,6 +12,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 # --- 모델 가중치 ---
 MODELS_DIR = BASE_DIR / "models"
+PRETRAINED_DIR = MODELS_DIR / "pretrained"  # 받아 온 모델(학습 시작점 · SAM2). 바로 위 폴더에는 우리가 학습한 서비스 모델만 둔다
 NEW_MODEL_PT = MODELS_DIR / "model.pt"      # 서빙 모델(본 학습 결과 best.pt 를 복사). 고정 이름 = 갱신 시 덮어쓰기
 NEW_MODEL_ONNX = MODELS_DIR / "model.onnx"  # ONNX 변환 산출물(Thor TensorRT / 비파이썬 런타임용)
 
@@ -39,7 +40,7 @@ AUTOLABELS = BASE_DIR / "results" / (os.environ.get("XR_AUTOLABELS") or "autolab
 # 크기 차이가 안 드러났다. 사람이 그린 GT 40장으로 다시 재니 기체 장착 상태에서 갈렸다.
 #   11s  구간3 2/10 · 구간4 0/10      11m  구간3 8/10 · 구간4 1/10   (conf 0.25, 36클래스)
 # 서비스 중인 모델도 11m 이라 대시보드 재학습으로 11s 가 올라가면 성능이 내려간다.
-PRETRAINED = "yolo11m.pt"  # base_model 이 없을 때 전이학습 시작점(자동 다운로드)
+PRETRAINED = "yolo11m.pt"  # 전이학습 시작점. PRETRAINED_DIR 에서 찾고, 없으면 거기에 내려받는다
 EPOCHS = 100
 IMG_SIZE = 640
 # 대시보드 학습(부품 멀티클래스)의 배치.

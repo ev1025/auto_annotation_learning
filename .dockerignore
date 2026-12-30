@@ -10,7 +10,6 @@ archive
 docs
 venv
 dist
-논문
 *.pt
 *.onnx
 *.mp4

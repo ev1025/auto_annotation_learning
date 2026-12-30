@@ -207,6 +207,10 @@ class StartMulticlass(Base):
             self.assertEqual({"job": job, "session": sa.PERSIST, "epochs": 3, "classes": ["a"], "augment": True,
                               "job_file": str(sa.JOBS_DIR / f"{job}.json")}, spec)
             self.assertTrue(popen.call_args.kwargs["stdout"].closed)       # 자식이 물려받았으니 부모 쪽은 닫는다
+            # Ultralytics 는 시작 모델을 작업 폴더에서 찾고 없으면 거기에 내려받는다. 저장소 맨 위에 쌓이면 안 된다
+            cwd = Path(popen.call_args.kwargs["cwd"])
+            self.assertEqual(sa.config.MODELS_DIR / "pretrained", cwd)
+            self.assertTrue(cwd.is_dir())
             self.assertTrue(sa._BUSY["on"])
             self.assertEqual(job, sa.active_job()["job"])
             self.assertEqual({"job": job, "pid": self.proc.pid},

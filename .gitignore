@@ -13,6 +13,7 @@ finetune_real/
 # ===== 모델 가중치 =====
 models/*.pt
 models/*.onnx
+models/pretrained/
 *.pt
 *.onnx
 # 실증 결과 리포트(json)는 추적, 모델 파일만 제외
@@ -54,7 +55,6 @@ exp_variance_aug/
 exp_variance_abc/
 exp_overnight/
 exp_sam2_test/
-models/sam2/
 
 # 실험 결과 · 기록은 git 밖(로컬 사본). 정리본은 docs/서버학습기록_*.md
 results/*

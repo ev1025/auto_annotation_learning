@@ -92,7 +92,7 @@ def _db_sync_runs():
 
 DEV = "cuda" if torch.cuda.is_available() else "cpu"
 CFG = "configs/sam2.1/sam2.1_hiera_b+.yaml"
-CKPT = config.BASE_DIR / "models" / "sam2" / "sam2.1_hiera_base_plus.pt"
+CKPT = config.PRETRAINED_DIR / "sam2.1_hiera_base_plus.pt"
 RESULTS = config.BASE_DIR / "results"
 CUTS_DIR = autolabel.AUTOLABELS / "_cuts"          # 누끼 캐시(라벨이 그대로면 재사용, 트리별 분리)
 CUT_PER_CLASS = 60          # 부품당 누끼 상한. 인접 프레임은 사실상 같은 그림이라 더 뽑아도 다양성이 안 늘어난다
@@ -1504,9 +1504,11 @@ def _spawn_multiclass(epochs, only_classes, augment):
         {"stage": "start", "running": True, "error": None, "log": [], "curve": []},
         ensure_ascii=False), encoding="utf-8")
     runner = Path(__file__).resolve().parent / "train_proc.py"
+    # Ultralytics 는 시작 모델과 학습 전 점검용 모델(yolo26n.pt)을 작업 폴더에서 찾고, 없으면 거기에 내려받는다
+    config.PRETRAINED_DIR.mkdir(parents=True, exist_ok=True)
     with open(JOBS_DIR / (jid + ".out"), "wb") as log_f:
         proc = subprocess.Popen([sys.executable, str(runner), str(spec_f)],
-                                cwd=str(config.BASE_DIR), stdout=log_f, stderr=log_f)
+                                cwd=str(config.PRETRAINED_DIR), stdout=log_f, stderr=log_f)
     try:
         (JOBS_DIR / "running.json").write_text(
             json.dumps({"job": jid, "pid": proc.pid}), encoding="utf-8")

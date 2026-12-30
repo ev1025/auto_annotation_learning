@@ -13,6 +13,7 @@ from unittest import mock
 
 import _env
 import config
+import sam2_autolabel as sa
 
 sys.path.append(str(_env.ROOT / "deploy"))
 import make_yolo_server_package as pkg   # noqa: E402
@@ -48,6 +49,13 @@ class Package(unittest.TestCase):
             self.assertEqual(server.health(), health)
         fields = re.findall(r"^\| `(\w+)` \|", doc, re.M)
         self.assertEqual(set(server.Detection.model_fields), set(fields))
+
+
+class InstallThor(unittest.TestCase):
+    def test_looks_for_models_where_the_app_loads_them(self):
+        script = (_env.ROOT / "deploy" / "install_thor.sh").read_text(encoding="utf-8")
+        for p in (sa.CKPT, config.PRETRAINED_DIR / config.PRETRAINED):
+            self.assertIn(f"[ -f {p.relative_to(config.BASE_DIR).as_posix()} ]", script)
 
 
 class RouterPortmap(unittest.TestCase):

@@ -11,7 +11,7 @@
 #        backend scripts deploy requirements.txt .dockerignore
 #   # deploy/.env 는 빼야 한다. 넣으면 토르의 DB 비밀번호를 개발기 값으로 덮어 API 가 503 이 된다
 #   tar -cf  /tmp/xr_data.tar    data/bell412 data/_eval
-#   tar -cf  /tmp/xr_models.tar  models/sam2 models/model.pt models/model.onnx
+#   tar -cf  /tmp/xr_models.tar  models/pretrained models/model.pt models/model.onnx
 #   tar -cf  /tmp/xr_results.tar results/_served.json results/<서비스런>/model/best.pt \
 #        $(find results/autolabels -maxdepth 2 \( -name shots.json -o -name labels -type d \))
 #   # results/autolabels 의 images·boxs·_cuts 는 영상에서 다시 만들어지므로 보내지 않는다(8GB 절약)
@@ -44,7 +44,8 @@ for f in xr_code.tar.gz xr_data.tar xr_models.tar xr_results.tar; do
   [ -f "$TRANSFER/$f" ] && { echo "  $f"; tar -xf "$TRANSFER/$f" -C "$REPO"; }
 done
 cd "$REPO"
-[ -f models/sam2/sam2.1_hiera_base_plus.pt ] || echo "  주의: SAM2 체크포인트가 없다(참조샷 라벨링 불가)"
+[ -f models/pretrained/sam2.1_hiera_base_plus.pt ] || echo "  주의: SAM2 체크포인트가 없다(참조샷 라벨링 불가)"
+[ -f models/pretrained/yolo11m.pt ] || echo "  주의: 학습 시작 모델이 없다(폐쇄망이면 학습 불가)"
 
 say "2) .env"
 if [ ! -f deploy/.env ]; then

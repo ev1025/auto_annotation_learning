@@ -30,7 +30,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-BASE = os.environ.get("XR_BASE") or str(Path(__file__).resolve().parents[2])
+BASE = os.path.abspath(os.environ.get("XR_BASE") or Path(__file__).resolve().parents[2])
 sys.path.insert(0, BASE + "/scripts")                    # config
 sys.path.insert(0, BASE + "/backend/autolearning")       # sam2_autolabel(_synth_augment)·autolabel
 
@@ -107,6 +107,8 @@ def main():
                    encoding="utf-8")
 
     from ultralytics import YOLO
+    config.PRETRAINED_DIR.mkdir(parents=True, exist_ok=True)
+    os.chdir(config.PRETRAINED_DIR)      # 시작 모델은 작업 폴더에서 찾고, 없으면 거기에 내려받는다
     t0 = time.time()
     m = YOLO(MODEL + ".pt")
     m.train(data=str(yml), epochs=EPOCHS, imgsz=640, batch=8, device=0,

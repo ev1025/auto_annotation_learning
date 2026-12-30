@@ -6,7 +6,7 @@
 사용: python scripts/experiments/build_multiclass.py [--labels <train>] [--epochs 100] [--build-only]"""
 import os, sys, glob, re, shutil, json, argparse
 from datetime import datetime
-BASE = os.environ.get("XR_BASE") or os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+BASE = os.path.abspath(os.environ.get("XR_BASE") or os.path.join(os.path.dirname(__file__), "..", ".."))
 PART_CODES = BASE + "/data/bell412/parts/part_codes.json"
 
 
@@ -119,6 +119,8 @@ def main():
         print("DONE(통합만)"); return
     from ultralytics import YOLO
     import torch, gc
+    os.makedirs(BASE + "/models/pretrained", exist_ok=True)
+    os.chdir(BASE + "/models/pretrained")    # 시작 모델은 작업 폴더에서 찾고, 없으면 거기에 내려받는다
     m = YOLO("yolo26s.pt")
     m.train(data=yml, epochs=a.epochs, imgsz=640, batch=8, device=0, project=out + "/runs", name="m",
             exist_ok=True, verbose=False, plots=False, degrees=15.0)
