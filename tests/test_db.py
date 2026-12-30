@@ -9,6 +9,7 @@ import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest import mock
 
 from sqlalchemy import event
@@ -134,6 +135,12 @@ class DbUrl(unittest.TestCase):
             with self.subTest(line):
                 u = self.url(f"XR_DB_PASSWORD={line}\nXR_DB_HOST=db\n")
                 self.assertEqual((pw, "db", 5432), (u.password, u.host, u.port))
+
+    def test_relative_sqlite_path_means_the_repo_root(self):     # 학습 프로세스는 작업 폴더가 다르다
+        for path, want in (("./xr.db", _env.TMP / "xr.db"), ((_env.TMP / "a b.db").as_posix(), _env.TMP / "a b.db")):
+            with self.subTest(path):
+                self.assertEqual(want, Path(self.url(f"XR_DB_URL=sqlite+pysqlite:///{path}\n").database))
+        self.assertEqual(":memory:", self.url("XR_DB_URL=sqlite+pysqlite:///:memory:\n").database)
 
 
 if __name__ == "__main__":

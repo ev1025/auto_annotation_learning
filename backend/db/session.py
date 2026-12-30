@@ -1,7 +1,7 @@
 """session.py - DB 접속(엔진·세션)과 경로 상대화 헬퍼.
 
 접속 정보는 코드에 하드코딩하지 않는다(비밀번호 커밋 금지). 우선순위:
-  1) 환경변수 XR_DB_URL 이 있으면 그대로 사용
+  1) 환경변수 XR_DB_URL 이 있으면 그것을 사용(SQLite 상대 경로는 저장소 맨 위 기준, file: 주소는 절대 경로로 적는다)
   2) 없으면 deploy/.env + 환경변수의 XR_DB_{USER,PASSWORD,HOST,PORT,NAME} 로 조립
 개발(Windows)은 deploy/.env, Thor(컨테이너)는 같은 키를 컨테이너 env 로 주면 코드 수정 없이 옮겨진다.
 엔진을 SQLite 로 바꾸려면 XR_DB_URL=sqlite+pysqlite:///./xr.db 만 지정하면 된다.
@@ -13,7 +13,7 @@ import re
 import sys
 from pathlib import Path
 
-from sqlalchemy import URL, create_engine
+from sqlalchemy import URL, create_engine, make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 # scripts/config.py 재사용(BASE_DIR 등 경로 단일 소스)
@@ -40,11 +40,13 @@ def _load_env_file(path: Path) -> dict[str, str]:
 
 
 def _build_url() -> str:
-    if os.environ.get("XR_DB_URL"):
-        return os.environ["XR_DB_URL"]
     env = {**_load_env_file(ENV_FILE), **os.environ}   # 환경변수가 .env 를 덮는다
     if env.get("XR_DB_URL"):
-        return env["XR_DB_URL"]
+        url = make_url(env["XR_DB_URL"])
+        if url.get_backend_name() != "sqlite" or not url.database or url.database.startswith((":memory:", "file:")):
+            return env["XR_DB_URL"]
+        # SQLite 의 상대 경로는 저장소 맨 위 기준이다. 학습 프로세스는 작업 폴더가 달라, 그대로 두면 빈 DB 를 새로 연다
+        return url.set(database=(config.BASE_DIR / url.database).as_posix()).render_as_string(hide_password=False)
     pw = env.get("XR_DB_PASSWORD")
     if not pw:
         raise RuntimeError(
