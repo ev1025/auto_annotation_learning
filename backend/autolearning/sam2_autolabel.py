@@ -2000,7 +2000,7 @@ def labeled_parts():
             parts.add(lbl_dir.parent.name)     # results/autolabels/<부품>/labels → <부품>
     return {"parts": sorted(parts)}
 
-def list_part_frames(part, limit=400):
+def list_part_frames(part):
     """특정 부품(폴더=클래스)의 생성된 학습(라벨) 프레임 수집(검수용). part = 폴더명."""
     if not _is_name(part):
         return {"part": part, "count": 0, "frames": []}
@@ -2009,8 +2009,6 @@ def list_part_frames(part, limit=400):
     if lbl_dir.exists():
         for lp in sorted(lbl_dir.glob("*.txt")):
             out.append({"session": PERSIST, "name": lp.stem + ".jpg", "part": part})
-            if len(out) >= limit:
-                return {"part": part, "count": len(out), "frames": out, "truncated": True}
     return {"part": part, "count": len(out), "frames": out}
 
 def train_frame_jpeg(session, name, w=360, part=None):

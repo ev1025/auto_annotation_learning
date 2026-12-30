@@ -200,7 +200,7 @@ def parts_sessions() -> list[dict]:
              "trained": trained, "updated": ""}]
 
 
-def list_part_frames(part: str, limit: int = 400) -> dict:
+def list_part_frames(part: str) -> dict:
     """sam2_autolabel.list_part_frames() 의 DB 구현. 라벨이 만들어진 프레임 목록(검수용)."""
     if not part:
         return {"part": part, "count": 0, "frames": []}
@@ -212,13 +212,9 @@ def list_part_frames(part: str, limit: int = 400) -> dict:
             .join(Part, Part.id == PartVideo.part_id)
             .where(Part.name == part, Sam2Annotation.label_path.is_not(None))
             .order_by(Sam2Annotation.label_path)
-            .limit(limit + 1)
         ).all()
-    out = [{"session": "autolabel", "name": Path(n).stem + ".jpg", "part": part} for n in names[:limit]]
-    res = {"part": part, "count": len(out), "frames": out}
-    if len(names) > limit:
-        res["truncated"] = True
-    return res
+    out = [{"session": "autolabel", "name": Path(n).stem + ".jpg", "part": part} for n in names]
+    return {"part": part, "count": len(out), "frames": out}
 
 def xr_parts() -> dict:
     """외부 연동(XR)용 부품 목록. 이름·카테고리·3D 모델만 준다.

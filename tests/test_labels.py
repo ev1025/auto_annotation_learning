@@ -371,6 +371,12 @@ class FrameNames(unittest.TestCase):
             self.assertEqual(0, sa.list_part_frames(bad)["count"], bad)
         self.assertEqual(3, sa.list_part_frames("gear")["count"])
 
+    def test_review_list_has_every_label(self):          # 영상이 둘이면 400장을 넘는다. 목록에 없는 라벨은 틀려도 지울 수 없다
+        _env.make_part("gear", ("v1", "v2"), 201)
+        m.sync_part("gear")
+        for found in (sa.list_part_frames("gear"), reads.list_part_frames("gear")):
+            self.assertEqual((402, "v2_00200.jpg"), (found["count"], found["frames"][-1]["name"]))
+
     def test_bad_part_falls_back_to_the_file_name(self):
         elsewhere = _env.TMP / "elsewhere"
         self.assertIsNotNone(sa.train_frame_jpeg("s", "v1_00000.jpg", part=str(elsewhere)))
